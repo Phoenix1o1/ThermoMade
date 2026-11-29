@@ -101,9 +101,12 @@ board family and the sensor with the build target:
 Wiring (all three boards): I²C SDA **D2 = GPIO 4**, SCL **D1 = GPIO 5**, 3.3 V, GND. SHT (0x44),
 DS3231 (0x68) and the Heltec OLED (0x3C) share the bus. DHT22 data on **D5 = GPIO 14**.
 Re-pair button: FLASH (NodeMCU) / PRG (Heltec) held 3 s; the D1 mini has none — short D3 to GND
-for 3 s or type `forget`. LED: the ESP-12 blue LED (GPIO 2) blinks on each ACK; the Heltec shows
-the temperature, humidity and `base ok (canale N)` / `base non risponde` / `non accoppiato` on the
-OLED (low contrast, drifts 1 px a minute against burn-in, blinks when the base sends IDENTIFY).
+for 3 s or type `forget`. LED: the ESP-12 blue LED (GPIO 2) blinks on each ACK. The Heltec OLED
+alternates every 5 s between two pages (only page 1 while the base doesn't answer):
+1. this sensor: temperature, humidity, `base ok (canale N)` / `base non risponde` / `non accoppiato`;
+2. the thermostat, from the base's ACK: house temperature (the one it regulates on), `imposta`
+   setpoint (or `SPENTO`), `valvola APERTA` / `valvola chiusa` and the mode (AUTO, GIORNO, NOTTE, VIA).
+Low contrast, drifts 1 px a minute against burn-in, blinks when the base sends IDENTIFY.
 
 ```bash
 pio run -e node8266_sht31 -t upload      # D1 mini or NodeMCU Amica with an SHT31

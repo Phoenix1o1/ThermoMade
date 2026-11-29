@@ -54,6 +54,8 @@ const char* resetReason() {
 #endif
 
 bool g_link_ok = false;   // last report reached the base and got its ACK
+tmp::Ack g_ack = {};      // last ACK from the base (setpoint, house temperature, valve) for the OLED
+bool g_have_ack = false;
 
 void ledWrite(bool on) {
     if (cfg::kPinLed < 0) return;
@@ -82,6 +84,8 @@ void handleFrame(const RxFrame& f) {
     if (type == tmp::kAck) {
         ++g_acked;
         ledPulse(30);
+        g_ack = u.ack;
+        g_have_ack = true;
         g_radio.setRole(u.ack.role);
         if (u.ack.report_s >= 10) g_radio.setReportS(u.ack.report_s);
         // phone time (best source) -> correct the RTC if it drifted or was never valid
@@ -249,6 +253,15 @@ void loop() {
         v.link = !g_radio.pairing().paired ? Link::Unpaired : (g_link_ok ? Link::Ok : Link::NoAnswer);
         v.channel = g_radio.pairing().channel;
         v.identify = g_identify.active(now);
+        if (g_have_ack && v.link == Link::Ok) {
+            v.base = true;
+            v.base_t_ok = g_ack.control_t != INT16_MIN;
+            v.base_t_c = tmp::fromCenti(g_ack.control_t);
+            v.base_sp_c = tmp::fromCenti(g_ack.setpoint);
+            v.valve = g_ack.valve;
+            v.mode = g_ack.mode;
+            v.alarms = g_ack.alarms;
+        }
         display::show(v, now);
     }
     if (!g_radio.pairing().paired) {
