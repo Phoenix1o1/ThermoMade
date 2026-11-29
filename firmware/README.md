@@ -88,6 +88,32 @@ pio run -e node_sht4x -t upload    # or node_dht22
 pio device monitor -e node_sht4x   # "status", "forget"
 ```
 
+### ESP8266 room node (Wemos D1 mini, NodeMCU Amica, Heltec WiFi Kit 8)
+
+Same firmware, protocol and pairing as the ESP32 node; the base sees no difference. Pick the
+board family and the sensor with the build target:
+
+| Board | SHT31 / SHT30 / SHT35 | SHT4x | DHT22 |
+|---|---|---|---|
+| Wemos D1 mini, NodeMCU Amica (same binary) | `node8266_sht31` | `node8266_sht4x` | `node8266_dht22` |
+| Heltec WiFi Kit 8 / HTIT-W8266 (OLED) | `heltec8_sht31` | `heltec8_sht4x` | `heltec8_dht22` |
+
+Wiring (all three boards): I²C SDA **D2 = GPIO 4**, SCL **D1 = GPIO 5**, 3.3 V, GND. SHT (0x44),
+DS3231 (0x68) and the Heltec OLED (0x3C) share the bus. DHT22 data on **D5 = GPIO 14**.
+Re-pair button: FLASH (NodeMCU) / PRG (Heltec) held 3 s; the D1 mini has none — short D3 to GND
+for 3 s or type `forget`. LED: the ESP-12 blue LED (GPIO 2) blinks on each ACK; the Heltec shows
+the temperature, humidity and `base ok (canale N)` / `base non risponde` / `non accoppiato` on the
+OLED (low contrast, drifts 1 px a minute against burn-in, blinks when the base sends IDENTIFY).
+
+```bash
+pio run -e node8266_sht31 -t upload      # D1 mini or NodeMCU Amica with an SHT31
+pio run -e heltec8_sht31 -t upload       # Heltec WiFi Kit 8 with an SHT31
+pio device monitor -e node8266_sht31     # "status", "forget"
+```
+
+Keep the sensor a few cm away from the board on wires: the ESP8266 (and the OLED) warm the air
+around them by a few tenths of a degree.
+
 Pairing: on the base `pair` (or hidden page SENSORI → ACCOPPIA SENSORE), then power or reset
 the node within 60 s. The first paired node becomes the room sensor. The node LED blinks on each ACK.
 Re-pair: hold the node's BOOT button 3 s (or `forget` on its console).

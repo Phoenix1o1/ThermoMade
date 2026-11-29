@@ -5,7 +5,10 @@
 #include "tm_deadline.h"
 #include <Arduino.h>
 #include <Wire.h>
+#if defined(ESP32)
 #include <esp_system.h>
+#endif
+#include "display.h"
 #include "node_config.h"
 #include "radio.h"
 #include "sensors.h"
@@ -28,6 +31,13 @@ uint32_t g_boot_pressed_ms = 0;
 uint32_t g_reports = 0, g_acked = 0;
 ClimateReading g_last;
 
+#if defined(ESP8266)
+const char* resetReason() {
+    static String r;
+    r = ESP.getResetReason();
+    return r.c_str();
+}
+#else
 const char* resetReason() {
     switch (esp_reset_reason()) {
         case ESP_RST_POWERON: return "power-on";
@@ -41,19 +51,27 @@ const char* resetReason() {
         default: return "other";
     }
 }
+#endif
+
+bool g_link_ok = false;   // last report reached the base and got its ACK
+
+void ledWrite(bool on) {
+    if (cfg::kPinLed < 0) return;
+    digitalWrite(cfg::kPinLed, on == cfg::kLedActiveHigh ? HIGH : LOW);
+}
 
 void ledPulse(uint32_t ms) {
-    digitalWrite(cfg::kPinLed, HIGH);
+    ledWrite(true);
     g_led_off_ms = millis() + ms;
 }
 
 void serviceLed() {
     const uint32_t now = millis();
     if (g_identify.active(now)) {
-        digitalWrite(cfg::kPinLed, (now / 100) % 2);
+        ledWrite((now / 100) % 2);
         return;
     }
-    if (static_cast<int32_t>(now - g_led_off_ms) >= 0) digitalWrite(cfg::kPinLed, LOW);
+    if (static_cast<int32_t>(now - g_led_off_ms) >= 0) ledWrite(false);
 }
 
 void handleFrame(const RxFrame& f) {
@@ -129,6 +147,7 @@ void report() {
         Serial.println("[radio] base unreachable, scanning channels");
         ok = g_radio.rescan(reinterpret_cast<const uint8_t*>(&t), len);
     }
+    if (!ok) g_link_ok = false;
     if (ok) {
         g_fail_streak = 0;
         const uint32_t acked_before = g_acked;
@@ -136,6 +155,7 @@ void report() {
         // The radio-level ACK only proves that some device with the base's MAC is on air. If the
         // base no longer answers with its own ACK frame (it forgot this node, or its network id
         // changed after a settings reset), go back to HELLO so the pairing can be renewed.
+        g_link_ok = g_acked != acked_before;
         if (g_acked != acked_before) g_noack_streak = 0;
         else if (++g_noack_streak >= kNoAckBeforeHello) {
             Serial.println("[radio] base does not answer our reports: back to HELLO");
@@ -189,18 +209,28 @@ void handleSerial() {
 void setup() {
     Serial.begin(115200);
     delay(300);
-    setCpuFrequencyMhz(cfg::kCpuMhz);
-    pinMode(cfg::kPinLed, OUTPUT);
-    digitalWrite(cfg::kPinLed, LOW);
+#if defined(ESP32)
+    setCpuFrequencyMhz(cfg::kCpuMhz);   // ESP8266: 80 MHz by default
+#endif
+    if (cfg::kPinLed >= 0) pinMode(cfg::kPinLed, OUTPUT);
+    ledWrite(false);
     pinMode(cfg::kPinBoot, INPUT_PULLUP);
     Serial.printf("\nTermoMade room node fw %d.%d, reset: %s\n", TM_FW_MAJOR, TM_FW_MINOR, resetReason());
 
+#if defined(ESP8266)
+    Wire.begin(cfg::kPinSda, cfg::kPinScl);
+    Wire.setClock(cfg::kI2cHz);
+#else
     Wire.begin(cfg::kPinSda, cfg::kPinScl, cfg::kI2cHz);
     Wire.setTimeOut(50);
+#endif
+    display::begin();
     g_sensor.begin();
     g_rtc.begin(Wire);
     g_radio.begin();
+#if defined(ESP32)
     enableLoopWDT();   // loop() must return within the task-watchdog timeout (5 s)
+#endif                 // ESP8266: the core's software watchdog (loop must yield within ~3 s)
     g_next_report_ms = millis() + 2000;
 }
 
@@ -211,6 +241,16 @@ void loop() {
     drainRx(0);
 
     const uint32_t now = millis();
+    {
+        NodeView v;
+        v.sensor_ok = g_last.ok;
+        v.t_c = g_last.t_c;
+        v.rh = g_last.rh;
+        v.link = !g_radio.pairing().paired ? Link::Unpaired : (g_link_ok ? Link::Ok : Link::NoAnswer);
+        v.channel = g_radio.pairing().channel;
+        v.identify = g_identify.active(now);
+        display::show(v, now);
+    }
     if (!g_radio.pairing().paired) {
         if (now - g_last_hello_ms >= cfg::kHelloPeriodMs) {
             g_last_hello_ms = now;

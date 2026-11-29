@@ -1,16 +1,35 @@
 #include "radio.h"
+#include "node_config.h"
+
+// Platform layer: ESP32 (IDF esp_now.h, NVS) or ESP8266 (SDK espnow.h, EEPROM). The pairing,
+// retry and channel-scan logic below the layer is the same for both.
+#if defined(ESP32)
 #include <Preferences.h>
 #include <WiFi.h>
 #include <esp_idf_version.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
-#include "node_config.h"
+#elif defined(ESP8266)
+#include <EEPROM.h>
+#include <ESP8266WiFi.h>
+#include <espnow.h>
+#include <cstddef>
+#include "tm_util.h"
+extern "C" {
+#include <user_interface.h>
+}
+#else
+#error "room node: ESP32 or ESP8266 only"
+#endif
 
 namespace {
+const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+#if defined(ESP32)
+// ---------------------------------------------------------------- ESP32
 QueueHandle_t g_rxq = nullptr;
 SemaphoreHandle_t g_txdone = nullptr;
 volatile bool g_tx_ok = false;
-const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 // Callbacks run in the Wi-Fi task: copy and return immediately.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
@@ -30,35 +49,215 @@ void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     memcpy(f.data, data, static_cast<size_t>(len));
     xQueueSend(g_rxq, &f, 0);   // drop if full: the next report retries anyway
 }
-}  // namespace
 
-bool Radio::begin() {
+bool halInit() {
     g_rxq = xQueueCreate(4, sizeof(RxFrame));
     g_txdone = xSemaphoreCreateBinary();
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    esp_wifi_set_ps(WIFI_PS_NONE);
+    if (esp_now_init() != ESP_OK) return false;
+    esp_now_register_send_cb(onSent);
+    esp_now_register_recv_cb(onRecv);
+    return true;
+}
 
+bool halSetChannel(uint8_t ch) {
+    esp_wifi_set_promiscuous(true);
+    const esp_err_t e = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+    esp_wifi_set_promiscuous(false);
+    return e == ESP_OK;
+}
+
+bool halEnsurePeer(const uint8_t* mac) {
+    if (esp_now_is_peer_exist(mac)) return true;
+    esp_now_peer_info_t p = {};
+    memcpy(p.peer_addr, mac, 6);
+    p.channel = 0;              // 0 = whatever channel the radio is on
+    p.ifidx = WIFI_IF_STA;
+    p.encrypt = false;
+    return esp_now_add_peer(&p) == ESP_OK;
+}
+
+void halDelPeer(const uint8_t* mac) { esp_now_del_peer(mac); }
+
+bool halSendRaw(const uint8_t* mac, const uint8_t* data, size_t len) {
+    xSemaphoreTake(g_txdone, 0);   // clear a stale completion
+    g_tx_ok = false;
+    if (esp_now_send(mac, data, len) != ESP_OK) return false;
+    if (xSemaphoreTake(g_txdone, pdMS_TO_TICKS(cfg::kSendTimeoutMs)) != pdTRUE) return false;
+    return g_tx_ok;
+}
+
+bool halReceive(RxFrame& f, uint32_t wait_ms) {
+    return g_rxq && xQueueReceive(g_rxq, &f, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
+}
+
+uint32_t halRandom() { return esp_random(); }
+
+void halLoad(Pairing& p) {
     Preferences pr;
     pr.begin("tmnode", true);
-    pair_.paired = pr.getBool("paired", false);
-    pr.getBytes("mac", pair_.base_mac, 6);
-    pair_.net_id = pr.getUChar("net", 0);
-    pair_.channel = pr.getUChar("ch", 1);
-    pair_.role = pr.getUChar("role", tmp::kRoleNone);
-    pair_.report_s = pr.getUChar("rep", static_cast<uint8_t>(cfg::kReportDefaultS));
+    p.paired = pr.getBool("paired", false);
+    pr.getBytes("mac", p.base_mac, 6);
+    p.net_id = pr.getUChar("net", 0);
+    p.channel = pr.getUChar("ch", 1);
+    p.role = pr.getUChar("role", tmp::kRoleNone);
+    p.report_s = pr.getUChar("rep", static_cast<uint8_t>(cfg::kReportDefaultS));
     pr.end();
+}
+
+void halSave(const Pairing& p) {
+    Preferences pr;
+    pr.begin("tmnode", false);
+    pr.putBool("paired", p.paired);
+    pr.putBytes("mac", p.base_mac, 6);
+    pr.putUChar("net", p.net_id);
+    pr.putUChar("ch", p.channel);
+    pr.putUChar("role", p.role);
+    pr.putUChar("rep", p.report_s);
+    pr.end();
+}
+
+void halClear() {
+    Preferences pr;
+    pr.begin("tmnode", false);
+    pr.clear();
+    pr.end();
+}
+
+#else
+// ---------------------------------------------------------------- ESP8266
+// Callbacks run in the SDK (system) context between loop() yields: copy into a small ring and
+// return. loop() only reads the ring, the callback only writes it (single producer/consumer).
+constexpr int kRing = 4;
+RxFrame g_ring[kRing];
+volatile uint8_t g_ring_w = 0, g_ring_r = 0;
+volatile bool g_tx_done = false, g_tx_ok = false;
+
+void onSent(uint8_t* /*mac*/, uint8_t status) {
+    g_tx_ok = (status == 0);
+    g_tx_done = true;
+}
+
+void onRecv(uint8_t* mac, uint8_t* data, uint8_t len) {
+    if (!mac || !data || len == 0 || len > tmp::kMaxFrame) return;
+    const uint8_t next = static_cast<uint8_t>((g_ring_w + 1) % kRing);
+    if (next == g_ring_r) return;   // full: drop, the next report retries anyway
+    RxFrame& f = g_ring[g_ring_w];
+    memcpy(f.mac, mac, 6);
+    f.len = len;
+    memcpy(f.data, data, len);
+    g_ring_w = next;
+}
+
+bool halInit() {
+    WiFi.persistent(false);       // do not write Wi-Fi settings to flash on every start
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    WiFi.setSleepMode(WIFI_NONE_SLEEP);
+    if (esp_now_init() != 0) return false;
+    esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
+    esp_now_register_send_cb(onSent);
+    esp_now_register_recv_cb(onRecv);
+    return true;
+}
+
+bool halSetChannel(uint8_t ch) { return wifi_set_channel(ch); }
+
+bool halEnsurePeer(const uint8_t* mac) {
+    uint8_t m[6];
+    memcpy(m, mac, 6);
+    if (esp_now_is_peer_exist(m) > 0) return true;
+    return esp_now_add_peer(m, ESP_NOW_ROLE_COMBO, 0, nullptr, 0) == 0;   // sends use the current channel
+}
+
+void halDelPeer(const uint8_t* mac) {
+    uint8_t m[6];
+    memcpy(m, mac, 6);
+    esp_now_del_peer(m);
+}
+
+bool halSendRaw(const uint8_t* mac, const uint8_t* data, size_t len) {
+    uint8_t m[6];
+    memcpy(m, mac, 6);
+    g_tx_done = false;
+    g_tx_ok = false;
+    if (esp_now_send(m, const_cast<uint8_t*>(data), static_cast<int>(len)) != 0) return false;
+    const uint32_t t0 = millis();
+    while (!g_tx_done && millis() - t0 < cfg::kSendTimeoutMs) delay(1);   // delay() lets the callback run
+    return g_tx_done && g_tx_ok;
+}
+
+bool halReceive(RxFrame& f, uint32_t wait_ms) {
+    const uint32_t t0 = millis();
+    for (;;) {
+        if (g_ring_r != g_ring_w) {
+            f = g_ring[g_ring_r];
+            g_ring_r = static_cast<uint8_t>((g_ring_r + 1) % kRing);
+            return true;
+        }
+        if (millis() - t0 >= wait_ms) return false;
+        delay(1);
+    }
+}
+
+uint32_t halRandom() { return RANDOM_REG32; }
+
+// EEPROM emulation (one flash sector): magic + Pairing + CRC.
+struct Stored {
+    uint32_t magic;
+    Pairing p;
+    uint8_t crc;
+};
+constexpr uint32_t kMagic = 0x544D4E31;   // "TMN1"
+
+uint8_t crcOf(const Stored& s) {
+    return tmu::crc8Sensirion(reinterpret_cast<const uint8_t*>(&s), offsetof(Stored, crc));
+}
+
+void halLoad(Pairing& p) {
+    Stored s;
+    EEPROM.begin(sizeof(Stored));
+    EEPROM.get(0, s);
+    EEPROM.end();
+    if (s.magic == kMagic && s.crc == crcOf(s)) p = s.p;
+    else p = Pairing{};
+}
+
+void halSave(const Pairing& p) {
+    Stored s;
+    memset(static_cast<void*>(&s), 0, sizeof s);   // zero the padding too (it is in the CRC)
+    s.magic = kMagic;
+    s.p = p;
+    s.crc = crcOf(s);
+    EEPROM.begin(sizeof(Stored));
+    EEPROM.put(0, s);
+    EEPROM.commit();
+    EEPROM.end();
+}
+
+void halClear() {
+    EEPROM.begin(sizeof(Stored));
+    for (size_t i = 0; i < sizeof(Stored); ++i) EEPROM.write(static_cast<int>(i), 0xFF);
+    EEPROM.commit();
+    EEPROM.end();
+}
+#endif
+}  // namespace
+
+// ==================================================================== common logic
+bool Radio::begin() {
+    halLoad(pair_);
     if (pair_.channel < 1 || pair_.channel > 13) pair_.channel = 1;
     if (pair_.report_s < 10) pair_.report_s = static_cast<uint8_t>(cfg::kReportDefaultS);
     if (pair_.net_id == 0) pair_.paired = false;
 
-    WiFi.mode(WIFI_STA);
-    WiFi.disconnect();
-    esp_wifi_set_ps(WIFI_PS_NONE);
-    setChannel(pair_.paired ? pair_.channel : 1);
-    if (esp_now_init() != ESP_OK) {
+    if (!halInit()) {
         Serial.println("[radio] esp_now_init FAILED");
         return false;
     }
-    esp_now_register_send_cb(onSent);
-    esp_now_register_recv_cb(onRecv);
+    setChannel(pair_.paired ? pair_.channel : 1);
     ensurePeer(kBroadcast);
     if (pair_.paired) ensurePeer(pair_.base_mac);
     Serial.printf("[radio] MAC %s, %s", WiFi.macAddress().c_str(), pair_.paired ? "paired" : "NOT paired\n");
@@ -69,36 +268,16 @@ bool Radio::begin() {
     return true;
 }
 
-bool Radio::setChannel(uint8_t ch) {
-    esp_wifi_set_promiscuous(true);
-    const esp_err_t e = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
-    esp_wifi_set_promiscuous(false);
-    return e == ESP_OK;
-}
-
-bool Radio::ensurePeer(const uint8_t* mac) {
-    if (esp_now_is_peer_exist(mac)) return true;
-    esp_now_peer_info_t p = {};
-    memcpy(p.peer_addr, mac, 6);
-    p.channel = 0;              // 0 = whatever channel the radio is on
-    p.ifidx = WIFI_IF_STA;
-    p.encrypt = false;
-    return esp_now_add_peer(&p) == ESP_OK;
-}
-
-bool Radio::sendRaw(const uint8_t* mac, const uint8_t* data, size_t len) {
-    xSemaphoreTake(g_txdone, 0);   // clear a stale completion
-    g_tx_ok = false;
-    if (esp_now_send(mac, data, len) != ESP_OK) return false;
-    if (xSemaphoreTake(g_txdone, pdMS_TO_TICKS(cfg::kSendTimeoutMs)) != pdTRUE) return false;
-    return g_tx_ok;
-}
+bool Radio::setChannel(uint8_t ch) { return halSetChannel(ch); }
+bool Radio::ensurePeer(const uint8_t* mac) { return halEnsurePeer(mac); }
+bool Radio::sendRaw(const uint8_t* mac, const uint8_t* data, size_t len) { return halSendRaw(mac, data, len); }
+bool Radio::receive(RxFrame& f, uint32_t wait_ms) { return halReceive(f, wait_ms); }
 
 bool Radio::sendToBase(const uint8_t* data, size_t len) {
     if (!pair_.paired) return false;
     for (int i = 0; i < cfg::kSendRetries; ++i) {
         if (sendRaw(pair_.base_mac, data, len)) return true;
-        delay(15 + (esp_random() % 30));
+        delay(15 + (halRandom() % 30));
     }
     return false;
 }
@@ -153,10 +332,6 @@ bool Radio::helloSweep(uint8_t node_type) {
     return false;
 }
 
-bool Radio::receive(RxFrame& f, uint32_t wait_ms) {
-    return g_rxq && xQueueReceive(g_rxq, &f, pdMS_TO_TICKS(wait_ms)) == pdTRUE;
-}
-
 void Radio::setReportS(uint8_t s) {
     if (s < 10 || s == pair_.report_s) return;
     pair_.report_s = s;
@@ -170,23 +345,10 @@ void Radio::setRole(uint8_t r) {
 }
 
 void Radio::forget() {
-    if (pair_.paired) esp_now_del_peer(pair_.base_mac);
+    if (pair_.paired) halDelPeer(pair_.base_mac);
     pair_ = Pairing{};
-    Preferences pr;
-    pr.begin("tmnode", false);
-    pr.clear();
-    pr.end();
+    halClear();
     Serial.println("[radio] pairing forgotten");
 }
 
-void Radio::save() {
-    Preferences pr;
-    pr.begin("tmnode", false);
-    pr.putBool("paired", pair_.paired);
-    pr.putBytes("mac", pair_.base_mac, 6);
-    pr.putUChar("net", pair_.net_id);
-    pr.putUChar("ch", pair_.channel);
-    pr.putUChar("role", pair_.role);
-    pr.putUChar("rep", pair_.report_s);
-    pr.end();
-}
+void Radio::save() { halSave(pair_); }

@@ -34,6 +34,9 @@ parameters), LDR light sensing + auto-brightness (D24). Bring-up: `firmware/READ
 room temperature / setpoint / valve (tap the big temperature; 1–48 h, RAM ring `history.cpp`, also
 on the web page), pulsing dots (blue = heat wanted, red = valve open), `TM_LCD_BGR=0` (D21 colours).
 v0.7 = manual LIMP level (no valid temperature: −/+ choose OFF/10/20/30 %, Home + web + `limp`).
+Node v0.2: also on **ESP8266** — `node8266_{sht31,sht4x,dht22}` (Wemos D1 mini / NodeMCU Amica) and
+`heltec8_{sht31,sht4x,dht22}` (Heltec WiFi Kit 8 + OLED, `display.cpp`, U8g2). `radio.cpp` has an
+ESP32 and an ESP8266 platform layer (`hal*` functions) under one shared pairing/retry logic.
 **Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
 `TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
@@ -89,7 +92,7 @@ ArduinoJson 7. ESP-NOW via IDF `esp_now.h`; the **send callback signature change
 (`const esp_now_send_info_t*`). Android: Kotlin WebView shell, APK built by GitHub Actions.
 
 Commands (in `firmware/`): `pio test -e native` · `pio run -e base_cyd` · `pio run -e node_sht4x`
-· `pio run -e node_dht22`. After changing the simulator or the control spec, regenerate
+· `pio run -e node_dht22` · `pio run -e node8266_sht31` · `pio run -e heltec8_sht31`. After changing the simulator or the control spec, regenerate
 `test/test_golden/golden_data.h` with `python3 tools/sim/gen_golden.py` (not `-I`).
 
 ## Checking changes (do this, don't run steps by hand)

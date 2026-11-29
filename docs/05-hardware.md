@@ -161,6 +161,7 @@ time helps.
 | Clock | **DS3231 RTC module** with CR2032 | System time after power cuts (no internet). ±2 ppm ≈ 1 min/year |
 | Bus | I²C: SDA GPIO 21, SCL GPIO 22, 3.3 V — both modules on the same bus | DS3231 at 0x68, SHT4x at 0x44 |
 | Indicator | On-board LED: short blink on each ACK | Link health at a glance |
+| **Alternatives (2026-11-29)** | **ESP8266**: Wemos D1 mini, NodeMCU Amica (`node8266_*`), Heltec WiFi Kit 8 / HTIT-W8266 with 0.91" OLED (`heltec8_*`) | Same protocol and pairing. I²C SDA GPIO 4 (D2), SCL GPIO 5 (D1), DHT22 GPIO 14 (D5). Heltec: OLED SSD1306 128×32 at 0x3C on the same bus, reset GPIO 16. Build matrix in `firmware/README.md` §4 |
 
 ### Room sensor choice (temperature + humidity)
 

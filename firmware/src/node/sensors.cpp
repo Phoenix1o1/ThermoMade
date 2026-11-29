@@ -57,7 +57,9 @@ bool shtDecode(const uint8_t* raw, double* t, double* rh) {
 }  // namespace
 
 void i2cBusRecover(int sda, int scl) {
+#if defined(ESP32)
     Wire.end();
+#endif
     pinMode(sda, INPUT_PULLUP);
     pinMode(scl, OUTPUT_OPEN_DRAIN);
     for (int i = 0; i < 9 && digitalRead(sda) == LOW; ++i) {
@@ -74,8 +76,13 @@ void i2cBusRecover(int sda, int scl) {
     delayMicroseconds(5);
     digitalWrite(sda, HIGH);
     delayMicroseconds(5);
+#if defined(ESP8266)
+    Wire.begin(sda, scl);
+    Wire.setClock(cfg::kI2cHz);
+#else
     Wire.begin(sda, scl, cfg::kI2cHz);
     Wire.setTimeOut(50);
+#endif
 }
 
 // ------------------------------------------------------------------ climate sensor
