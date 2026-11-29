@@ -33,6 +33,9 @@ input.ok{border-color:#2e7d32} input.bad{border-color:var(--red)}
 label{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;font-size:15px}
 pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
 #off{flex:0 0 auto;min-width:64px;padding:8px 12px;font-size:14px}
+#hr button{min-width:0;padding:8px 0;font-size:14px}
+#graph{width:100%;height:auto;display:block;margin-top:8px}
+.lg{display:inline-block;width:14px;height:4px;vertical-align:middle;margin:0 4px 0 10px}
 </style></head><body><main>
 <h1><span id="mode">TermoMade</span><span><span id="clock">--:--</span></span></h1>
 <div id="banner"></div>
@@ -50,6 +53,11 @@ pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
  <button id="m2" onclick="cmd('mode',2)">NOTTE</button><button id="m3" onclick="away()">VIA</button>
  <button id="off" onclick="off()">OFF</button>
 </div></div>
+<div class="card">
+ <div class="row" id="hr"></div>
+ <svg id="graph" viewBox="0 0 480 220"></svg>
+ <div class="dim"><span class="lg" style="background:var(--fg)"></span>stanza<span class="lg" style="background:var(--acc)"></span>impostata<span class="lg" style="background:#e53935;height:8px"></span>valvola aperta</div>
+</div>
 <div class="card"><div class="row">
  <span class="dim" id="today"></span>
  <button onclick="cmd('boost',60)" style="flex:0 0 auto">Boost 60'</button>
@@ -158,11 +166,30 @@ function update(){const f=$('fw').files[0];if(!f){$('fwmsg').textContent='Scegli
 function sched(){const a=mins($('sd').value),b=mins($('sn').value);if(isNaN(a)||isNaN(b)||a==b)return;cmd('sched',a,{v2:b})}
 function applyScreen(){cmd('screen',$('st').value,{v2:$('sx').value,v3:$('sm').value,v4:$('sa').value})}
 function loadParams(){fetch('/api/params').then(r=>r.json()).then(ps=>{const t=$('ptab');t.innerHTML='';
- ps.forEach(p=>{const tr=t.insertRow();tr.insertCell().innerHTML=p.name+(p.unit?' <span class="dim">'+p.unit+'</span>':'');
+ ps.forEach(p=>{const tr=t.insertRow();tr.insertCell().innerHTML=(p.label||p.name)+' <span class="dim">'+p.name+(p.unit?' ['+p.unit+']':'')+'</span>';
   const i=document.createElement('input');i.type='number';i.step=p.kind?1:p.step;i.value=p.value;
   i.onchange=()=>post('/api/set',{name:p.name,value:i.value}).then(r=>{i.className=r.ok?'ok':'bad';setTimeout(loadParams,1500)});
   tr.insertCell().appendChild(i)})})}
 $('adv').addEventListener('toggle',e=>{if(e.target.open)loadParams()});
+let hH=6;
+[1,3,6,12,24,48].forEach(h=>{const b=document.createElement('button');b.textContent=h+'h';b.id='h'+h;b.onclick=()=>{hH=h;graph()};$('hr').appendChild(b)});
+function graph(){[1,3,6,12,24,48].forEach(h=>$('h'+h).className=h==hH?'on':'');
+ fetch('/api/history?h='+hH).then(r=>r.json()).then(d=>{
+ const X0=34,X1=474,Y0=8,Y1=178,n=d.t.length,W=X1-X0,g=$('graph');let lo=1e9,hi=-1e9;
+ d.t.concat(d.sp).forEach(v=>{if(v!==null){lo=Math.min(lo,v);hi=Math.max(hi,v)}});
+ let a=hi>=lo?Math.floor(lo-0.3):15,b=hi>=lo?Math.ceil(hi+0.3):22;if(b-a<3){a-=Math.floor((3-(b-a))/2);b=a+3}
+ const st=b-a<=6?1:b-a<=12?2:5,yp=v=>Y1-(v-a)*(Y1-Y0)/(b-a),xp=i=>X0+(i+0.5)*W/n;let h='';
+ for(let c=a;c<=b;c++)if(((c%st)+st)%st==0)h+=`<line x1="${X0}" x2="${X1}" y1="${yp(c)}" y2="${yp(c)}" stroke="#333"/><text x="${X0-4}" y="${yp(c)+4}" fill="#9aa0a6" font-size="12" text-anchor="end">${c}</text>`;
+ for(let k=0;k<=3;k++){const x=X0+W*k/3,ago=hH*3600*(3-k)/3;let l='adesso';
+  if(k<3){if(d.now){const t=new Date((d.now-ago)*1000);l=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0')}else l=ago%3600?'-'+ago/60+' min':'-'+ago/3600+' h'}
+  h+=`<line x1="${x}" x2="${x}" y1="${Y0}" y2="${Y1}" stroke="#333"/><text x="${x}" y="212" fill="#9aa0a6" font-size="12" text-anchor="${k==0?'start':k==3?'end':'middle'}">${l}</text>`}
+ d.v.forEach((v,i)=>{if(v>0){const hh=Math.max(1,v*10/100);h+=`<rect x="${X0+i*W/n}" y="${192-hh}" width="${Math.max(1,W/n)}" height="${hh}" fill="#e53935"/>`}});
+ let p='',q='';for(let i=0;i<n;i++){const s=d.sp[i];if(s===null){p+=' ';continue}p+=(i&&d.sp[i-1]!==null?'L'+xp(i)+' '+yp(d.sp[i-1])+' L':'M')+xp(i)+' '+yp(s)+' '}
+ for(let i=0;i<n;i++){const t=d.t[i];if(t===null)continue;q+=(i&&d.t[i-1]!==null?'L':'M')+xp(i)+' '+yp(t)+' '}
+ h+=`<path d="${p}" stroke="#ff9f1a" stroke-width="2" fill="none"/><path d="${q}" stroke="#f2f2f2" stroke-width="2.5" fill="none" stroke-linejoin="round"/>`;
+ if(!d.t.some(v=>v!==null))h+='<text x="254" y="100" fill="#f2f2f2" font-size="15" text-anchor="middle">Dati in raccolta: un punto ogni 2 minuti</text>';
+ g.innerHTML=h}).catch(()=>{})}
+graph();setInterval(graph,60000);
 poll();setInterval(poll,2000);setInterval(render,500);
 </script></body></html>
 )HTML";

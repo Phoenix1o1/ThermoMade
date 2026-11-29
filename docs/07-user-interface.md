@@ -38,6 +38,9 @@ depend on the TM_LCD flags, see `firmware/README.md`).
   last change). VIA is capped at 12 °C. Disabled in OFF.
 - Top bar: mode (`AUTO - Giorno`, `(pre)` = morning preheat, `*` = override, `BOOST 42'`,
   `AUTO - ARRIVO 52'`) and the clock (`--:--` in red when the time is not set).
+- Two small **pulsing dots** left of the clock: **blue** = heating wanted (a pulse is running or
+  scheduled), **red** = valve open right now. Both hidden = no heat requested.
+- **Graph**: tap the big temperature (small chart sign next to the humidity). See below.
 - Valve line: `Riscaldamento: chiude tra m:ss`, `Riscaldamento continuo`,
   `In pausa: prossimo impulso tra m:ss`, `Pausa valvola: riapre tra m:ss` (OFF_MIN lockout),
   `Nessuna richiesta di calore`, `Avvio: attendo i sensori...`, `Riscaldamento spento`,
@@ -50,6 +53,17 @@ depend on the TM_LCD flags, see `firmware/README.md`).
   tap turns it red (`OK?`), a second tap within 3 s switches the heating off (antifreeze stays
   active). It stays red while off; any mode button or ARRIVO switches the heating back on.
 - No accented letters on screen (the built-in fonts are 7-bit).
+
+### Graph (tap the room temperature)
+
+<img src="img/ui/graph_6h.png" width="320"> <img src="img/ui/graph_48h.png" width="320">
+
+Room temperature (white), setpoint (orange steps) and a red strip where the valve was open (bar
+height = share of the time open). Buttons **1h 3h 6h 12h 24h 48h**, X back to Home. Clock times
+on the axis when the time is set, `-N h` otherwise. The y axis follows the data (whole degrees).
+Data: RAM ring buffer in `history.cpp`, one point every 2 min, 48 h (~8.6 kB), **empty after a
+reboot** (the SD card keeps the full per-minute log). Redrawn every 30 s while open; the screen
+timeout still applies. The same graph is on the web page (`GET /api/history?h=6`).
 
 ### ARRIVO (arriving at the cold house)
 
@@ -157,9 +171,14 @@ The last line shows the room light (%), the raw reading and the learned scale.
 
 <img src="img/ui/menu_7_avanzate.png" width="320"> <img src="img/ui/menu_7_avanzate_p2.png" width="320">
 
-All 42 parameters, 4 per page (**< PREC / n-m/42 >** to scroll). Same names as the console
-(`get`/`set`) and [04 §7](04-control-algorithm.md#7-parameters-defaults). Out-of-range values
-are clamped. **Change these only if you know why**; `RIPRISTINO DI FABBRICA` restores all.
+All 44 parameters, 4 per page (**< PREC / n-m/44 >** to scroll), grouped: temperatures, morning
+and arrival, warm-up, valve, regulator, sensors, no-sensor emergency, warnings / humidity / method.
+Each row shows an **Italian plain-words label** (`label` in `param_table.h`, also on the web page)
+and the value in human units: durations in s / min / ore, duty fractions as %, choices as words
+(`ECO`, `BILANCIATA`, `SI`, ...). The console (`get`/`set`), the web API and
+[04 §7](04-control-algorithm.md#7-parameters-defaults) use the field names in the table below.
+Out-of-range values are clamped. **Change these only if you know why**; `RIPRISTINO DI FABBRICA`
+restores all.
 
 | Parameter | Default | Range | Step | Meaning |
 |---|---|---|---|---|
@@ -239,8 +258,12 @@ Connect a phone or PC to the base's Wi-Fi (`TermoMade-XXXX`, password from `secr
 - **The phone sets the clock**: when the base's time is unknown or more than 30 s off, the page
   sends the phone's time (best time source; the room node's RTC follows it).
 - **Impostazioni**: day/night start for all days, screen timeout and brightness, save now.
-- **Parametri avanzati**: every control parameter (same names as the console and the AVANZATE
-  page). A change applies at once, is clamped to the allowed range and saved after 10 s.
+- **Graph** under the mode buttons: room temperature, setpoint and valve-open strip for
+  1 / 3 / 6 / 12 / 24 / 48 h (`GET /api/history?h=N`: `step_s`, `now`, arrays `t`, `sp` (null =
+  no data / heating off) and `v` (valve open %), at most 240 points). Refreshed every minute.
+- **Parametri avanzati**: every control parameter, Italian label first, then the field name and
+  stored unit (as on the console). A change applies at once, is clamped to the allowed range and
+  saved after 10 s.
 - **Diagnostica**: the STATO page's values.
 - **Sensori**: room sensor state and the pairing button. The satellite sensors have **no web
   page of their own**: they only talk to the base over ESP-NOW, and everything about them is

@@ -1,7 +1,10 @@
 #include "ui.h"
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
+#include <cmath>
+#include <ctime>
 #include "base_config.h"
+#include "history.h"
 #include "light.h"
 #include "radio_base.h"
 #include "shared.h"
@@ -13,7 +16,7 @@
 #define TM_LCD_ST7789 1
 #endif
 #ifndef TM_LCD_BGR
-#define TM_LCD_BGR 1
+#define TM_LCD_BGR 0
 #endif
 #ifndef TM_LCD_INVERT
 #define TM_LCD_INVERT 0
@@ -95,7 +98,7 @@ constexpr uint16_t kBtn = 0x2945;       // dark blue-grey
 constexpr uint16_t kBtnOn = 0x04B3;     // teal
 constexpr uint16_t kAlarm = 0xC000;     // dark red
 
-enum BtnId : uint8_t { kNone = 0, kMinus, kPlus, kAuto, kComfort, kNight, kAway, kClock, kOff };
+enum BtnId : uint8_t { kNone = 0, kMinus, kPlus, kAuto, kComfort, kNight, kAway, kClock, kOff, kGraph };
 constexpr uint32_t kMenuTimeoutS = 120;   // hidden pages: more time to read and edit
 
 struct Btn {
@@ -110,7 +113,24 @@ const Btn kHomeBtns[] = {
     {162, 188, 77, 50, kNight, "NOTTE"}, {242, 188, 76, 50, kAway, "VIA"},
     {232, 0, 88, 26, kClock, ""},
     {176, 1, 52, 24, kOff, "OFF"},   // SPENTO: second tap within 3 s confirms
+    {0, 30, 176, 100, kGraph, ""},   // tap the room temperature: graph screen
 };
+constexpr uint16_t kRed = 0xF800;       // valve-open dot and graph strip
+constexpr uint16_t kSpCol = kAccent;    // setpoint line on the graph
+constexpr uint16_t kGrid = 0x2104;
+
+// ---- graph screen (tap the big temperature) ----
+bool g_graph = false;
+int g_graph_range = 2;                  // index in kRanges (6 h)
+uint32_t g_graph_drawn_ms = 0;
+constexpr uint32_t kRanges[] = {1, 3, 6, 12, 24, 48};   // hours
+constexpr int kNRanges = 6;
+constexpr int kGx0 = 34, kGx1 = 316, kGy0 = 58, kGy1 = 178;   // plot area
+constexpr int kGStripY = 181, kGStripH = 8;                    // valve-open strip
+constexpr int kGBtnY = 210, kGBtnH = 29;
+history::Point g_pts[kGx1 - kGx0];
+// pulsing dots in the top bar: heating wanted (blue) and valve open (red)
+int c_dot_heat = -1, c_dot_valve = -1;
 
 Settings g_set;
 volatile bool g_on = true;
@@ -240,6 +260,171 @@ void infoText(const Snapshot& s, char* out, size_t n, uint16_t* bg) {
     }
 }
 
+// Colour c at f/8 of its brightness (RGB565).
+uint16_t dim565(uint16_t c, int f) {
+    const int r = ((c >> 11) & 0x1F) * f / 8, g = ((c >> 5) & 0x3F) * f / 8, b = (c & 0x1F) * f / 8;
+    return static_cast<uint16_t>((r << 11) | (g << 5) | b);
+}
+// 1.6 s breathing cycle: brightness level 3..8 (0 = dot hidden)
+int pulseLevel(uint32_t now) {
+    const uint32_t ph = now % 1600u;
+    const uint32_t tri = ph < 800u ? ph : 1600u - ph;   // 0..800..0
+    return 3 + static_cast<int>(tri * 5u / 800u);
+}
+void dot(int x, int y, int lvl, uint16_t col) {
+    g_lcd.fillCircle(x, y, 6, kBg);
+    if (lvl > 0) g_lcd.fillCircle(x, y, 5, dim565(col, lvl));
+}
+// small chart sign next to the humidity: tapping the temperature opens the graph
+void graphIcon(int x, int y) {
+    g_lcd.fillRect(x, y, 24, 18, kBg);
+    g_lcd.drawFastVLine(x + 1, y + 1, 16, kDim);
+    g_lcd.drawFastHLine(x + 1, y + 16, 22, kDim);
+    const int px[] = {x + 4, x + 9, x + 14, x + 21}, py[] = {y + 13, y + 7, y + 10, y + 3};
+    for (int k = 0; k < 3; ++k) {
+        g_lcd.drawLine(px[k], py[k], px[k + 1], py[k + 1], kAccent);
+        g_lcd.drawLine(px[k], py[k] + 1, px[k + 1], py[k + 1] + 1, kAccent);
+    }
+}
+
+// ---- graph screen ----
+int gBtnX(int k) { return 2 + k * 53; }
+
+void drawGraph(const Snapshot& s) {
+    const uint32_t hours = kRanges[g_graph_range];
+    const int w = kGx1 - kGx0;
+    uint32_t step_s = 0;
+    const int n = history::read(hours * 3600u, g_pts, w, &step_s);
+    g_lcd.fillScreen(kBg);
+    char buf[48];
+    // title + X
+    if (hours == 1) snprintf(buf, sizeof buf, "Ultima ora");
+    else snprintf(buf, sizeof buf, "Ultime %lu ore", static_cast<unsigned long>(hours));
+    g_lcd.setFont(&fonts::FreeSansBold9pt7b);
+    g_lcd.setTextColor(kFg, kBg);
+    g_lcd.setTextDatum(lgfx::top_left);
+    g_lcd.drawString(buf, 6, 6);
+    g_lcd.fillRoundRect(276, 0, 44, 28, 6, kAlarm);
+    g_lcd.setTextDatum(lgfx::middle_center);
+    g_lcd.drawString("X", 298, 15);
+    g_lcd.setTextDatum(lgfx::top_left);
+    // legend
+    g_lcd.setFont(&fonts::Font2);
+    g_lcd.fillRect(4, 37, 12, 3, kFg);
+    g_lcd.setTextColor(kFg, kBg);
+    g_lcd.drawString("stanza", 20, 30);
+    g_lcd.fillRect(80, 37, 14, 3, kSpCol);
+    g_lcd.setTextColor(kSpCol, kBg);
+    g_lcd.drawString("impostata", 98, 30);
+    g_lcd.fillRect(176, 33, 14, 8, kRed);
+    g_lcd.setTextColor(kRed, kBg);
+    g_lcd.drawString("valvola aperta", 194, 30);
+
+    // y range from the data, whole degrees
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < n; ++i) {
+        if (g_pts[i].has_t) { lo = g_pts[i].t_c < lo ? g_pts[i].t_c : lo; hi = g_pts[i].t_c > hi ? g_pts[i].t_c : hi; }
+        if (g_pts[i].has_sp) { lo = g_pts[i].sp_c < lo ? g_pts[i].sp_c : lo; hi = g_pts[i].sp_c > hi ? g_pts[i].sp_c : hi; }
+    }
+    bool any_t = false;
+    for (int i = 0; i < n; ++i) any_t = any_t || g_pts[i].has_t;
+    const bool any = hi >= lo;
+    int ylo = any ? static_cast<int>(std::floor(lo - 0.3f)) : 15;
+    int yhi = any ? static_cast<int>(std::ceil(hi + 0.3f)) : 22;
+    if (yhi - ylo < 3) { ylo -= (3 - (yhi - ylo)) / 2; yhi = ylo + 3; }
+    const int span = yhi - ylo;
+    const int gstep = span <= 6 ? 1 : (span <= 12 ? 2 : 5);
+    auto ypix = [&](float c) { return kGy1 - static_cast<int>((c - ylo) * (kGy1 - kGy0) / span + 0.5f); };
+    g_lcd.setTextDatum(lgfx::middle_right);
+    g_lcd.setTextColor(kDim, kBg);
+    for (int c = ylo; c <= yhi; ++c) {
+        if (((c % gstep) + gstep) % gstep) continue;
+        const int y = ypix(static_cast<float>(c));
+        g_lcd.drawFastHLine(kGx0, y, w, kGrid);
+        snprintf(buf, sizeof buf, "%d", c);
+        g_lcd.drawString(buf, kGx0 - 4, y);
+    }
+
+    // x: clock time at 0, 1/3, 2/3; "adesso" at the right edge
+    for (int k = 0; k <= 3; ++k) {
+        const int x = kGx0 + w * k / 3;
+        g_lcd.drawFastVLine(x < kGx1 ? x : kGx1 - 1, kGy0, kGy1 - kGy0, kGrid);
+        if (k == 3) {
+            g_lcd.setTextDatum(lgfx::top_right);
+            g_lcd.drawString("adesso", kGx1, 191);
+            continue;
+        }
+        const uint32_t ago_s = hours * 3600u * static_cast<uint32_t>(3 - k) / 3u;
+        if (s.time_valid) {
+            const time_t t = static_cast<time_t>(s.unix_time - ago_s);
+            struct tm lt;
+            localtime_r(&t, &lt);
+            snprintf(buf, sizeof buf, "%02d:%02d", lt.tm_hour, lt.tm_min);
+        } else if (ago_s % 3600u == 0) {
+            snprintf(buf, sizeof buf, "-%lu h", static_cast<unsigned long>(ago_s / 3600u));
+        } else {
+            snprintf(buf, sizeof buf, "-%lu min", static_cast<unsigned long>(ago_s / 60u));
+        }
+        g_lcd.setTextDatum(k == 0 ? lgfx::top_left : lgfx::top_center);
+        g_lcd.drawString(buf, x, 191);
+    }
+    g_lcd.setTextDatum(lgfx::top_left);
+    g_lcd.drawRect(kGx0, kGy0, w, kGy1 - kGy0 + 1, kBtn);
+
+    if (n > 0) {
+        auto xpix = [&](int i) { return kGx0 + static_cast<int>((i + 0.5f) * w / n); };
+        for (int i = 0; i < n; ++i) {   // valve strip: bar height = share of the time open
+            if (!g_pts[i].valve_pct) continue;
+            const int x0 = kGx0 + i * w / n, x1 = kGx0 + (i + 1) * w / n;
+            int h = g_pts[i].valve_pct * kGStripH / 100;
+            if (h < 1) h = 1;
+            g_lcd.fillRect(x0, kGStripY + kGStripH - h, x1 - x0 < 1 ? 1 : x1 - x0, h, kRed);
+        }
+        for (int i = 1; i < n; ++i) {   // setpoint: steps
+            if (!g_pts[i].has_sp || !g_pts[i - 1].has_sp) continue;
+            const int ya = ypix(g_pts[i - 1].sp_c), yb = ypix(g_pts[i].sp_c);
+            g_lcd.drawFastHLine(xpix(i - 1), ya, xpix(i) - xpix(i - 1) + 1, kSpCol);
+            if (ya != yb) g_lcd.drawFastVLine(xpix(i), ya < yb ? ya : yb, (ya < yb ? yb - ya : ya - yb) + 1, kSpCol);
+        }
+        for (int i = 1; i < n; ++i) {   // room temperature: 2 px line
+            if (!g_pts[i].has_t || !g_pts[i - 1].has_t) continue;
+            const int xa = xpix(i - 1), ya = ypix(g_pts[i - 1].t_c), xb = xpix(i), yb = ypix(g_pts[i].t_c);
+            g_lcd.drawLine(xa, ya, xb, yb, kFg);
+            g_lcd.drawLine(xa, ya - 1, xb, yb - 1, kFg);
+        }
+    }
+    if (!any_t) {
+        g_lcd.setFont(&fonts::FreeSans9pt7b);
+        g_lcd.setTextColor(kFg, kBg);
+        g_lcd.setTextDatum(lgfx::middle_center);
+        g_lcd.drawString("Dati in raccolta:", (kGx0 + kGx1) / 2, 100);
+        g_lcd.drawString("un punto ogni 2 minuti", (kGx0 + kGx1) / 2, 122);
+        g_lcd.setTextDatum(lgfx::top_left);
+    }
+    // range buttons
+    g_lcd.setFont(&fonts::FreeSansBold9pt7b);
+    g_lcd.setTextColor(kFg);
+    g_lcd.setTextDatum(lgfx::middle_center);
+    for (int k = 0; k < kNRanges; ++k) {
+        g_lcd.fillRoundRect(gBtnX(k), kGBtnY, 51, kGBtnH, 6, k == g_graph_range ? kBtnOn : kBtn);
+        snprintf(buf, sizeof buf, "%luh", static_cast<unsigned long>(kRanges[k]));
+        g_lcd.drawString(buf, gBtnX(k) + 25, kGBtnY + kGBtnH / 2 + 1);
+    }
+    g_lcd.setTextDatum(lgfx::top_left);
+    g_graph_drawn_ms = millis();
+}
+
+void graphPress(int16_t x, int16_t y) {
+    if (y < 34 && x >= 262) { g_graph = false; g_dirty_all = true; return; }   // X: back to Home
+    if (y >= kGBtnY - 6) {
+        for (int k = 0; k < kNRanges; ++k)
+            if (x >= gBtnX(k) && x < gBtnX(k) + 53 && k != g_graph_range) {
+                g_graph_range = k;
+                g_dirty_all = true;
+            }
+    }
+}
+
 void drawHome(const Snapshot& s) {
     if (g_dirty_all) {
         g_lcd.fillScreen(kBg);
@@ -270,7 +455,9 @@ void drawHome(const Snapshot& s) {
           s.st.valve_open ? kAccent : kFg, kBg, true);
     if (s.st.fusion.rh_room >= 0) snprintf(buf, sizeof buf, "UR %.0f%%", s.st.fusion.rh_room);
     else buf[0] = 0;
-    field(c_rh, sizeof c_rh, &k_rh, buf, 12, 104, 160, 22, &fonts::FreeSans12pt7b, kBlue, kBg);
+    const bool rh_redraw = g_dirty_all || strcmp(c_rh, buf) != 0;
+    field(c_rh, sizeof c_rh, &k_rh, buf, 12, 104, 130, 22, &fonts::FreeSans12pt7b, kBlue, kBg);
+    if (rh_redraw) graphIcon(150, 106);
 
     // setpoint (optimistic while a +/- is pending)
     const double sp = g_pending_until.active(millis()) ? g_pending_sp : s.st.sp;
@@ -293,7 +480,7 @@ void drawHome(const Snapshot& s) {
     if (s.mode == tmc::Mode::Off) active = -2;
     if (g_dirty_all || active != c_active) {
         for (const Btn& b : kHomeBtns) {
-            if (b.id == kClock || b.id == kOff) continue;
+            if (b.id == kClock || b.id == kOff || b.id == kGraph) continue;
             const int idx = static_cast<int>(&b - kHomeBtns);
             if (b.id == kAway && arrivalButton(s.mode)) drawButton(b, false, "ARRIVO", kAccent);
             else drawButton(b, idx == active);
@@ -308,6 +495,14 @@ void drawHome(const Snapshot& s) {
             if (b.id == kOff) drawButton(b, false, off_state == 1 ? "OK?" : "OFF", off_state ? kAlarm : kBtn);
         c_off = off_state;
     }
+
+    // pulsing dots: blue = heating wanted (a pulse running or scheduled), red = valve open
+    const tmc::Status& st = s.st;
+    const bool demand = st.heating_enabled && !st.waiting_sensors && (st.valve_open || st.next_action_s != UINT32_MAX);
+    const int lvl = pulseLevel(millis());
+    const int heat = demand ? lvl : 0, valve = st.valve_open ? lvl : 0;
+    if (g_dirty_all || heat != c_dot_heat) { dot(239, 13, heat, kBlue); c_dot_heat = heat; }
+    if (g_dirty_all || valve != c_dot_valve) { dot(253, 13, valve, kRed); c_dot_valve = valve; }
 }
 
 // Backlight level: fixed, or between min and max with the room light (sampled with the screen off).
@@ -361,6 +556,11 @@ void onPress(BtnId id, const Snapshot& s, bool repeat) {
                 g_off_arm_until.arm(millis(), 3000);
             }
             break;
+        case kGraph:
+            if (repeat) break;
+            g_graph = true;
+            g_dirty_all = true;
+            break;
         case kAway:
             if (repeat) break;
             if (arrivalButton(s.mode)) post(ReqType::Arrive);   // ARRIVO: back to AUTO + forced start
@@ -376,6 +576,7 @@ void screenOff() {
     g_lcd.setBrightness(0);
     g_lcd.sleep();
     menu::close();   // next wake-up always shows Home
+    g_graph = false;
 }
 
 void screenOnNow() {
@@ -421,6 +622,15 @@ void handleTouch(const Snapshot& s) {
                 menu::press(g_px, g_py, true, s);
             }
         } else if (!pressed && g_pressed) {
+            g_pressed = false;
+        }
+        return;
+    }
+    if (g_graph) {                        // graph screen: X and the range buttons
+        if (pressed && !g_pressed) {
+            g_pressed = true;
+            graphPress(tp.x, tp.y);
+        } else if (!pressed) {
             g_pressed = false;
         }
         return;
@@ -519,6 +729,7 @@ void loop() {
         if (g_dirty_all || now - g_last_draw_ms >= 250) {
             g_last_draw_ms = now;
             if (menu::isOpen()) menu::draw(s, g_dirty_all);
+            else if (g_graph) { if (g_dirty_all || now - g_graph_drawn_ms >= 30000u) drawGraph(s); }   // new point every 2 min
             else drawHome(s);
             g_dirty_all = false;
         }

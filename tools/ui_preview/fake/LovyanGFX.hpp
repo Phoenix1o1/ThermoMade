@@ -15,7 +15,7 @@
 #define SPI_DMA_CH_AUTO 3
 
 namespace lgfx {
-enum textdatum_t : uint8_t { top_left = 0, top_center = 1, middle_left = 4, middle_center = 5 };
+enum textdatum_t : uint8_t { top_left = 0, top_center = 1, top_right = 2, middle_left = 4, middle_center = 5, middle_right = 6 };
 
 struct IFont {
     virtual ~IFont() = default;
@@ -98,6 +98,27 @@ public:
     void fillRoundRect(int x, int y, int w, int h, int r, uint16_t c);
     void drawFastHLine(int x, int y, int w, uint16_t c) { fillRect(x, y, w, 1, c); }
     void drawCircle(int x, int y, int r, uint16_t c);
+    void fillCircle(int x, int y, int r, uint16_t c) {
+        for (int j = -r; j <= r; ++j)
+            for (int i = -r; i <= r; ++i)
+                if (i * i + j * j <= r * r) pixel(x + i, y + j, c);
+    }
+    void drawFastVLine(int x, int y, int h, uint16_t c) { fillRect(x, y, 1, h, c); }
+    void drawRect(int x, int y, int w, int h, uint16_t c) {
+        fillRect(x, y, w, 1, c); fillRect(x, y + h - 1, w, 1, c); fillRect(x, y, 1, h, c); fillRect(x + w - 1, y, 1, h, c);
+    }
+    void drawLine(int x0, int y0, int x1, int y1, uint16_t c) {   // Bresenham
+        const int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = -(y1 > y0 ? y1 - y0 : y0 - y1);
+        const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+        int e = dx + dy;
+        for (;;) {
+            pixel(x0, y0, c);
+            if (x0 == x1 && y0 == y1) break;
+            const int e2 = 2 * e;
+            if (e2 >= dy) { e += dy; x0 += sx; }
+            if (e2 <= dx) { e += dx; y0 += sy; }
+        }
+    }
     void setFont(const IFont* f) { font = f; }
     void setTextColor(uint16_t fg) { this->fg = fg; has_bg = false; }
     void setTextColor(uint16_t fg, uint16_t bg) { this->fg = fg; this->bg = bg; has_bg = true; }

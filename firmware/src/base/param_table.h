@@ -7,36 +7,73 @@
 enum class PType : uint8_t { U8, U16, U32, F64, Bool, Enum };
 
 struct ParamDesc {
-    const char* name;
+    const char* name;   // field name: CLI `get`/`set`, web API, NVS
     PType type;
     size_t offset;
-    const char* unit;
+    const char* unit;   // stored unit; Enum/Bool: "0=WORD 1=WORD" (one word each, shown on screen)
     double step;        // touch-screen -/+ step
     double max_enum;    // Enum/Bool: highest value (the -/+ buttons wrap around)
+    const char* label;  // Italian, plain words, <= 28 characters (AVANZATE page, web page)
 };
 
-#define TM_P(field, type, unit, step) {#field, PType::type, offsetof(tmc::ControlParams, field), unit, step, 1}
-#define TM_E(field, unit, maxv) {#field, PType::Enum, offsetof(tmc::ControlParams, field), unit, 1, maxv}
+#define TM_P(field, type, unit, step, label) {#field, PType::type, offsetof(tmc::ControlParams, field), unit, step, 1, label}
+#define TM_E(field, unit, maxv, label) {#field, PType::Enum, offsetof(tmc::ControlParams, field), unit, 1, maxv, label}
 
-// Order = order on the AVANZATE page. Ranges are enforced by tmc::sanitize() (docs/04 §7).
+// Order = order on the AVANZATE page (4 per page). Ranges are enforced by tmc::sanitize() (docs/04 §7).
+// Display (ui_menu fmtParam): "s" shown as s / min / h, F64 duty fractions ("" and "1/C") as %.
 static const ParamDesc kParams[] = {
-    TM_P(sp_comfort, F64, "C", 0.5),          TM_P(sp_night, F64, "C", 0.5),          TM_P(sp_away, F64, "C", 0.5),
-    TM_P(antifreeze_in_off, Bool, "1=yes", 1), TM_P(preheat_min, U16, "min", 15),
-    TM_P(arrival_force_min, U16, "min", 15),  TM_P(arrival_stop_c, F64, "C", 0.5),
-    TM_E(recovery_schedule, "0=eco 1=perf 2=bal", 2), TM_E(recovery_user, "0=eco 1=perf 2=bal", 2),
-    TM_E(recovery_arrival, "0=eco 1=perf 2=bal", 2),  TM_P(recovery_done_c, F64, "C", 0.1),          TM_P(recovery_wide_c, F64, "C", 0.5),
-    TM_P(on_min_s, U32, "s", 10),             TM_P(off_min_s, U32, "s", 10),          TM_P(max_cycles_per_hour, U8, "/h", 1),
-    TM_P(kp, F64, "1/C", 0.05),               TM_P(ti_s, F64, "s", 600),              TM_P(td_s, F64, "s", 60),
-    TM_P(tf_s, F64, "s", 10),                 TM_P(i_band_c, F64, "C", 0.1),          TM_P(i0, F64, "", 0.01),
-    TM_P(u_min, F64, "", 0.01),               TM_P(u_cont, F64, "", 0.01),            TM_P(tick_s, U32, "s", 5),
-    TM_P(stale_s, U32, "s", 30),              TM_P(w_room, F64, "", 0.05),            TM_P(tau_offset_s, F64, "s", 1800),
-    TM_P(offset_learn_max_slope_c_h, F64, "C/h", 0.1), TM_P(offset_min_learn_s, F64, "s", 600),
-    TM_P(disagree_c, F64, "C", 0.1),          TM_P(disagree_s, U32, "s", 60),         TM_P(median3, Bool, "1=on", 1),
-    TM_E(fail_policy, "0=limp 1=off", 1),     TM_P(limp_min, F64, "", 0.01),          TM_P(limp_max, F64, "", 0.01),
-    TM_P(limp_default, F64, "", 0.01),        TM_E(algo, "0=pulse 1=classic 2=alt", 2),
-    TM_P(classic_hyst_c, F64, "C", 0.05),     TM_P(cont_warn_s, U32, "s", 1800),      TM_P(budget_min_day, U32, "min", 10),
-    TM_P(rh_low, F64, "%", 1),                TM_P(rh_high, F64, "%", 1),             TM_P(rh_hyst, F64, "%", 0.5),
-    TM_P(room_offset_c, F64, "C", 0.1),
+    // temperatures
+    TM_P(sp_comfort, F64, "C", 0.5, "Temperatura giorno"),
+    TM_P(sp_night, F64, "C", 0.5, "Temperatura notte"),
+    TM_P(sp_away, F64, "C", 0.5, "Temperatura VIA (antigelo)"),
+    TM_P(antifreeze_in_off, Bool, "0=NO 1=SI", 1, "Antigelo anche se SPENTO"),
+    // morning / arrival
+    TM_P(preheat_min, U16, "min", 15, "Preriscaldo prima del giorno"),
+    TM_P(arrival_force_min, U16, "min", 15, "ARRIVO: minuti a tutta"),
+    TM_P(arrival_stop_c, F64, "C", 0.5, "ARRIVO: smetti a gradi sotto"),
+    TM_P(room_offset_c, F64, "C", 0.1, "Correzione sensore stanza"),
+    // how the room warms up again
+    TM_E(recovery_schedule, "0=ECO 1=VELOCE 2=BILANCIATA", 2, "Risalita notte -> giorno"),
+    TM_E(recovery_user, "0=ECO 1=VELOCE 2=BILANCIATA", 2, "Risalita dopo i tasti +/-"),
+    TM_E(recovery_arrival, "0=ECO 1=VELOCE 2=BILANCIATA", 2, "Risalita dopo ARRIVO"),
+    TM_P(recovery_wide_c, F64, "C", 0.5, "Bilanciata: aperta se sotto"),
+    TM_P(recovery_done_c, F64, "C", 0.1, "Risalita finita a meno di"),
+    // valve
+    TM_P(on_min_s, U32, "s", 10, "Valvola: apertura minima"),
+    TM_P(off_min_s, U32, "s", 10, "Valvola: pausa minima"),
+    TM_P(max_cycles_per_hour, U8, "/h", 1, "Valvola: aperture max/ora"),
+    TM_P(u_min, F64, "", 0.01, "Richiesta minima per aprire"),
+    TM_P(u_cont, F64, "", 0.01, "Sopra: valvola sempre aperta"),
+    // regulator
+    TM_P(kp, F64, "1/C", 0.05, "Reattivita (per grado)"),
+    TM_P(ti_s, F64, "s", 600, "Correzione lenta: tempo"),
+    TM_P(i_band_c, F64, "C", 0.1, "Correzione lenta solo entro"),
+    TM_P(i0, F64, "", 0.01, "Apertura media iniziale"),
+    TM_P(td_s, F64, "s", 60, "Anticipo (0 = spento)"),
+    TM_P(tf_s, F64, "s", 10, "Filtro della misura"),
+    TM_P(tick_s, U32, "s", 5, "Ricalcolo ogni"),
+    // sensors
+    TM_P(stale_s, U32, "s", 30, "Sensore perso dopo"),
+    TM_P(w_room, F64, "", 0.05, "Peso del sensore stanza"),
+    TM_P(median3, Bool, "0=NO 1=SI", 1, "Filtro anti-picchi"),
+    TM_P(tau_offset_s, F64, "s", 1800, "Corr. CYD: tempo di media"),
+    TM_P(offset_learn_max_slope_c_h, F64, "C/h", 0.1, "Corr. CYD: solo se T stabile"),
+    TM_P(offset_min_learn_s, F64, "s", 600, "Corr. CYD: dati prima dell'uso"),
+    TM_P(disagree_c, F64, "C", 0.1, "Allarme sensori diversi di"),
+    TM_P(disagree_s, U32, "s", 60, "...per almeno"),
+    // no sensors left
+    TM_E(fail_policy, "0=EMERGENZA 1=SPENTO", 1, "Senza nessun sensore"),
+    TM_P(limp_default, F64, "", 0.01, "Emergenza: apertura iniziale"),
+    TM_P(limp_min, F64, "", 0.01, "Emergenza: apertura minima"),
+    TM_P(limp_max, F64, "", 0.01, "Emergenza: apertura massima"),
+    // warnings, humidity, method
+    TM_P(cont_warn_s, U32, "s", 1800, "Avviso valvola aperta da"),
+    TM_P(budget_min_day, U32, "min", 10, "Budget giorno (0 = nessuno)"),
+    TM_P(rh_low, F64, "%", 1, "Aria secca sotto"),
+    TM_P(rh_high, F64, "%", 1, "Aria umida sopra"),
+    TM_P(rh_hyst, F64, "%", 0.5, "Umidita: isteresi"),
+    TM_E(algo, "0=IMPULSI 1=CLASSICO 2=ALTERNATO", 2, "Metodo di regolazione"),
+    TM_P(classic_hyst_c, F64, "C", 0.05, "Classico: isteresi"),
 };
 #undef TM_P
 #undef TM_E

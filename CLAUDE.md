@@ -30,8 +30,11 @@ Enclosure v1 exists: `hardware/enclosures/termomade_box.scad` + STLs (not yet te
 **Firmware written (2026-11-09): base v0.2, node v0.1, compiles, 46 native tests pass, NOT yet run
 on hardware.** Base v0.3 adds the web page/JSON API (config on the fly, phone sets the clock). v0.2 = ARRIVO button (D22), 8 hidden settings pages (manual date/time, all
 parameters), LDR light sensing + auto-brightness (D24). Bring-up: `firmware/README.md`.
+**2026-11-29: base flashed on the real CYD.** v0.6 = Italian plain-word labels on AVANZATE, graph of
+room temperature / setpoint / valve (tap the big temperature; 1–48 h, RAM ring `history.cpp`, also
+on the web page), pulsing dots (blue = heat wanted, red = valve open), `TM_LCD_BGR=0` (D21 colours).
 **Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
-`TM_RELAY_ACTIVE_HIGH`), D21 (panel colours/touch cal), D23 (planned return), D25 (LDR hole)**
+`TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
 

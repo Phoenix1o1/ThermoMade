@@ -110,7 +110,7 @@ a power cut.
 |---|---|---|
 | D18 relay input type | active-HIGH, `TM_RELAY_ACTIVE_HIGH=1` | Module type + pull resistor |
 | D13 neutral in the 503 box | — | Needed for the PSU |
-| D21 panel colours / touch | ST7789, BGR, no inversion; touch 300–3800, swap | Colour test, `cal` |
+| D21 panel colours / touch | ST7789, RGB order (`TM_LCD_BGR=0`, confirmed on the bench), no inversion; touch 300–3800, swap | `cal` |
 | GPIO 27 | DS18B20 | Not the backlight on this board (backlight = 21 on the 2-USB CYD) |
 
 ## CI

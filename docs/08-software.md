@@ -54,6 +54,7 @@ firmware/
 │   ├── base/                 main.cpp (tasks), relay.h, shared.*, settings.*, timekeeper.*,
 │   │                         temp_local.* (DS18B20), radio_base.*, touch.*, ui.* (Home),
 │   │                         ui_menu.* (hidden pages), light.* (LDR), logger.*, cli.*,
+│   │                         history.* (48 h RAM ring for the graphs),
 │   │                         param_table.h (names, steps), base_config.h (pins, timings)
 │   └── node/                 main.cpp, sensors.* (SHT4x | DHT22, DS3231), radio.*, node_config.h
 └── test/

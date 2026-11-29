@@ -15,6 +15,7 @@
 #include <esp_task_wdt.h>
 #include "base_config.h"
 #include "cli.h"
+#include "history.h"
 #include "light.h"
 #include "logger.h"
 #include "param_table.h"
@@ -269,6 +270,8 @@ void controlTask(void*) {
         // 6. snapshot for UI / radio / console, log line every minute
         const Snapshot snap = buildSnapshot(now);
         shared::publish(snap);
+        history::tick(now, snap.st.fusion.src != tmc::TempSource::None, snap.st.fusion.t_c, snap.st.heating_enabled,
+                      snap.st.sp, snap.st.valve_open);
         if (now - g_log_ms >= cfg::kLogEveryMs) {
             g_log_ms = now;
             logger::sample(snap);

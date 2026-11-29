@@ -103,7 +103,7 @@ double paramValue(const Snapshot& s, int idx) {
 void fmtParam(char* out, size_t n, int idx, double v) {
     const ParamDesc& d = kParams[idx];
     if (d.type == PType::Enum || d.type == PType::Bool) {
-        // unit holds "0=eff 1=fast": print the word for the current value
+        // unit holds "0=ECO 1=VELOCE": print the word for the current value
         char key[8];
         snprintf(key, sizeof key, "%d=", static_cast<int>(v));
         const char* p = strstr(d.unit, key);
@@ -111,17 +111,29 @@ void fmtParam(char* out, size_t n, int idx, double v) {
             p += strlen(key);
             size_t k = 0;
             while (p[k] && p[k] != ' ' && k + 1 < n) ++k;
-            snprintf(out, n, "%d (%.*s)", static_cast<int>(v), static_cast<int>(k), p);
+            snprintf(out, n, "%.*s", static_cast<int>(k), p);
         } else {
             snprintf(out, n, "%d", static_cast<int>(v));
         }
         return;
     }
+    const char* u = d.unit;
+    if (!strcmp(u, "s") || !strcmp(u, "min")) {   // durations: the unit people think in
+        const double s = !strcmp(u, "s") ? v : v * 60.0;
+        if (s < 120.0 && !strcmp(u, "s")) snprintf(out, n, "%.0f s", s);
+        else if (s < 7200.0) snprintf(out, n, std::fmod(s, 60.0) == 0.0 ? "%.0f min" : "%.1f min", s / 60.0);
+        else snprintf(out, n, std::fmod(s, 3600.0) == 0.0 ? "%.0f ore" : "%.1f ore", s / 3600.0);
+        return;
+    }
+    if (d.type == PType::F64 && (!u[0] || !strcmp(u, "1/C"))) {   // duty fractions as %
+        snprintf(out, n, "%.0f %%%s", v * 100.0, u[0] ? " per grado" : "");
+        return;
+    }
     if (d.type == PType::F64) {
         const int dec = d.step >= 1.0 ? 0 : (d.step >= 0.1 ? 1 : (d.step >= 0.01 ? 2 : 3));
-        snprintf(out, n, "%.*f %s", dec, v, d.unit);
+        snprintf(out, n, "%.*f %s", dec, v, !strcmp(u, "/h") ? "all'ora" : u);
     } else {
-        snprintf(out, n, "%.0f %s", v, d.unit);
+        snprintf(out, n, "%.0f %s", v, !strcmp(u, "/h") ? "all'ora" : u);
     }
 }
 
@@ -431,7 +443,7 @@ void buildScreen(const Snapshot& s, Row* r) {
 void buildAdvanced(const Snapshot& s, Row* r) {
     for (int i = 0; i < 4; ++i) {
         const int idx = g_adv_off + i;
-        if (idx < kParamCount) adjustRow(r[i], s, kParams[idx].name, idx);
+        if (idx < kParamCount) adjustRow(r[i], s, kParams[idx].label, idx);
         else r[i].kind = Kind::Empty;
     }
     char rgt[32];

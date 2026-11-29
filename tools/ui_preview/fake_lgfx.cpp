@@ -70,7 +70,8 @@ void LGFX_Device::drawString(const char* s, int x, int y) {
     g_target = this;
     const int w = font->width(s), h = font->height();
     if (datum == middle_center || datum == top_center) x -= w / 2;
-    if (datum == middle_center || datum == middle_left) y -= h / 2;
+    if (datum == middle_right || datum == top_right) x -= w;
+    if (datum == middle_center || datum == middle_left || datum == middle_right) y -= h / 2;
     if (has_bg) fillRect(x, y, w, h, bg);
     for (; *s; ++s) x += font->drawChar(fb, x, y, *s, fg);
 }

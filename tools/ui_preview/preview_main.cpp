@@ -1,6 +1,8 @@
 // UI preview: drives the REAL base UI code (src/base/ui.cpp + ui_menu.cpp) with scripted touches and
 // snapshots, and writes what the 320x240 screen shows as PPM images (build.sh converts them to PNG).
 #include <Arduino.h>
+#include <cmath>
+#include "history.h"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -94,9 +96,25 @@ static void baseSnapshot() {
     st.uptime_ms = (3 * 3600 + 12 * 60) * 1000ULL;
 }
 
+// 30 h of made-up history (shape only): night 18.5, day 20.0 from 06:30, pulses while below.
+static void fakeHistory() {
+    const uint32_t now_unix = g_snap.unix_time;
+    const uint32_t span_s = 30 * 3600;
+    double t = 18.3;
+    for (uint32_t k = 0; k <= span_s; k += 10) {
+        const uint32_t ts = now_unix - span_s + k;
+        const double hod = std::fmod((ts + 3600.0) / 3600.0, 24.0);   // CET
+        const double sp = (hod >= 6.5 && hod < 22.5) ? 20.0 : 18.5;
+        const bool open = t < sp - 0.1 && (k / 60) % 8 < 3;
+        t += open ? 0.0016 : -0.0004;
+        history::tick(k * 1000u, true, t, true, sp, open);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) g_out = argv[1];
     baseSnapshot();
+    fakeHistory();
     Settings cfg;
     g_snap.cfg = cfg;
     ui::begin(cfg);
@@ -137,6 +155,16 @@ int main(int argc, char** argv) {
     tap(200, 12);
     shot("home_off_confirm");
     run(3500);
+
+    // graph: tap the big temperature, then the range buttons
+    tap(80, 70);
+    shot("graph_6h");
+    tap(27, 224);
+    shot("graph_1h");
+    tap(292, 224);
+    shot("graph_48h");
+    tap(298, 14);                     // X: back to Home
+    shot("home_after_graph");
 
     // hidden settings: long-press the clock
     tap(290, 12, 2300);

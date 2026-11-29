@@ -76,7 +76,7 @@ PCB ≈ 86 × 50 mm (measure yours for the enclosure).
 | Variant | How to recognise it | Display | Notes |
 |---|---|---|---|
 | Original "R" | 1 × micro-USB | ILI9341 | Most examples target this |
-| **"2USB" ← Andrea's board** | USB-C + micro-USB | ST7789 | ST7789 driver, BGR colour order, **no** inversion (community CYD2USB config; confirm with the boot colour test). On some boards the green/blue LED pins are swapped |
+| **"2USB" ← Andrea's board** | USB-C + micro-USB | ST7789 | ST7789 driver, **RGB** order (`TM_LCD_BGR=0`: the community BGR setting swapped red/blue on Andrea's board, 2026-11-29), **no** inversion. On some boards the green/blue LED pins are swapped |
 | Some 2.8" clones | — | ILI9341/ST7789 | Backlight reported on GPIO 27 instead of 21. **Verify before using GPIO 27** |
 
 ### Pin map (base)

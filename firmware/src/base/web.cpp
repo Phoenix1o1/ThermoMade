@@ -4,6 +4,7 @@
 #include <Update.h>
 #include <cmath>
 #include "base_config.h"
+#include "history.h"
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
@@ -108,6 +109,36 @@ void handleStatus(AsyncWebServerRequest* rq) {
     rq->send(o);
 }
 
+// GET /api/history?h=6 : last h hours (1..48), oldest first, <= 240 points.
+// {"step_s":120,"now":unix|0,"t":[..|null],"sp":[..|null],"v":[0..100]}
+void handleHistory(AsyncWebServerRequest* rq) {
+    static history::Point pts[240];   // only the async_tcp task serves requests
+    double h = 6;
+    num(arg(rq, "h"), &h);
+    if (!(h >= 1)) h = 1;
+    if (h > 48) h = 48;
+    uint32_t step_s = 0;
+    const int n = history::read(static_cast<uint32_t>(h * 3600.0), pts, 240, &step_s);
+    const Snapshot s = shared::read();
+    AsyncResponseStream* o = rq->beginResponseStream("application/json");
+    o->addHeader("Cache-Control", "no-store");
+    o->printf("{\"step_s\":%lu,\"now\":%lu,\"t\":[", static_cast<unsigned long>(step_s),
+              static_cast<unsigned long>(s.time_valid ? s.unix_time : 0));
+    for (int i = 0; i < n; ++i) {
+        if (pts[i].has_t) o->printf("%s%.2f", i ? "," : "", pts[i].t_c);
+        else o->print(i ? ",null" : "null");
+    }
+    o->print("],\"sp\":[");
+    for (int i = 0; i < n; ++i) {
+        if (pts[i].has_sp) o->printf("%s%.1f", i ? "," : "", pts[i].sp_c);
+        else o->print(i ? ",null" : "null");
+    }
+    o->print("],\"v\":[");
+    for (int i = 0; i < n; ++i) o->printf("%s%u", i ? "," : "", pts[i].valve_pct);
+    o->print("]}");
+    rq->send(o);
+}
+
 void handleParams(AsyncWebServerRequest* rq) {
     const tmc::ControlParams p = shared::read().cfg.params;
     AsyncResponseStream* o = rq->beginResponseStream("application/json");
@@ -115,8 +146,9 @@ void handleParams(AsyncWebServerRequest* rq) {
     o->print("[");
     for (int i = 0; i < kParamCount; ++i) {
         const ParamDesc& d = kParams[i];
-        o->printf("%s{\"name\":\"%s\",\"value\":%.6g,\"unit\":\"%s\",\"step\":%.6g,\"kind\":%d}", i ? "," : "", d.name,
-                  getParam(p, i), d.unit, d.step, (d.type == PType::Enum || d.type == PType::Bool) ? 1 : 0);
+        o->printf("%s{\"name\":\"%s\",\"label\":\"%s\",\"value\":%.6g,\"unit\":\"%s\",\"step\":%.6g,\"kind\":%d}",
+                  i ? "," : "", d.name, d.label, getParam(p, i), d.unit, d.step,
+                  (d.type == PType::Enum || d.type == PType::Bool) ? 1 : 0);
     }
     o->print("]");
     rq->send(o);
@@ -186,6 +218,7 @@ void begin() {
     g_srv.on("/", HTTP_GET, [](AsyncWebServerRequest* rq) { rq->send(200, "text/html; charset=utf-8", kWebPage); });
     g_srv.on("/api/status", HTTP_GET, handleStatus);
     g_srv.on("/api/params", HTTP_GET, handleParams);
+    g_srv.on("/api/history", HTTP_GET, handleHistory);
     g_srv.on("/api/set", HTTP_POST, handleSet);
     g_srv.on("/api/cmd", HTTP_POST, handleCmd);
     // Firmware update: upload the base's firmware.bin. It is written to the spare app slot and

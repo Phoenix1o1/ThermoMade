@@ -17,9 +17,28 @@ ST = dict(t=19.6, t_room=19.55, rh=41.0, t_base=19.64, offset=1.38, sp=20.0, u=0
           billed_s=2040, pulses=9, node=True, node_age_s=12, rssi=-61, light=37, sd=True, relay=True,
           sched_day=390, sched_night=1350, scr_timeout=30, scr_max=180, scr_min=12, scr_auto=1,
           pairing=False, profile=1, fw="0.3", uptime_s=11520, reset="power-on")
-PARAMS = [dict(name="sp_comfort", value=20, unit="C", step=0.5, kind=0), dict(name="kp", value=0.6, unit="1/C", step=0.05, kind=0),
-          dict(name="arrival_force_min", value=60, unit="min", step=15, kind=0),
-          dict(name="recovery_arrival", value=0, unit="0=eff 1=fast", step=1, kind=1)]
+PARAMS = [dict(name="sp_comfort", label="Temperatura giorno", value=20, unit="C", step=0.5, kind=0),
+          dict(name="kp", label="Reattivita (per grado)", value=0.6, unit="1/C", step=0.05, kind=0),
+          dict(name="arrival_force_min", label="ARRIVO: minuti a tutta", value=60, unit="min", step=15, kind=0),
+          dict(name="recovery_arrival", label="Risalita dopo ARRIVO", value=2, unit="0=ECO 1=VELOCE 2=BILANCIATA", step=1, kind=1)]
+
+
+def history(hours):
+    """Fake 2-min history: night setback, morning recovery with pulses (shape only, not the firmware)."""
+    import math
+    n = int(hours * 30)
+    group = max(1, -(-n // 240))
+    now = ST["unix"] + int(time.time() - ST["_set_at"]) if ST["time_valid"] else 0
+    t, sp, v = [], [], []
+    for p in range(n // group):
+        age_min = (n - p * group) * 2
+        hod = ((now or 1794256920) / 60 - age_min) / 60 % 24
+        s = 20.0 if 6.5 <= hod < 22.5 else 18.5
+        tt = s - 0.4 + 0.3 * math.sin(age_min / 25.0)
+        t.append(round(tt, 2) if age_min < 40 * 60 else None)
+        sp.append(s if age_min < 40 * 60 else None)
+        v.append(100 if (age_min // 2) % 9 < 2 and tt < s else 0)
+    return dict(step_s=120 * group, now=now, t=t, sp=sp, v=v)
 LOG = []
 
 
@@ -43,6 +62,10 @@ class H(BaseHTTPRequestHandler):
                 lt = time.localtime(ST["unix"] + int(time.time() - ST["_set_at"]))
                 ST["hh"], ST["mm"] = lt.tm_hour, lt.tm_min
             return self.out(200, "application/json", json.dumps({k: v for k, v in ST.items() if not k.startswith("_")}))
+        if self.path.startswith("/api/history"):
+            q = parse_qs(self.path.partition("?")[2])
+            h = min(48.0, max(1.0, float(q.get("h", ["6"])[0])))
+            return self.out(200, "application/json", json.dumps(history(h)))
         if self.path == "/api/params":
             return self.out(200, "application/json", json.dumps(PARAMS))
         if self.path == "/_log":
