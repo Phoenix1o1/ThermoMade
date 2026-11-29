@@ -77,10 +77,11 @@ void handleStatus(AsyncWebServerRequest* rq) {
               static_cast<unsigned long>(st.lockout_s), st.boost ? "true" : "false",
               static_cast<unsigned long>(st.boost_left_s), st.arrival ? "true" : "false",
               static_cast<unsigned long>(st.arrival_left_s));
-    o->printf("\"preheat\":%s,\"override\":%s,\"waiting\":%s,\"limp\":%s,\"alarms\":%u,\"humidity\":%d,",
+    o->printf("\"preheat\":%s,\"override\":%s,\"waiting\":%s,\"limp\":%s,\"limp_level\":%.2f,\"limp_max\":%.2f,"
+              "\"alarms\":%u,\"humidity\":%d,",
               st.preheating ? "true" : "false", st.override_active ? "true" : "false",
-              st.waiting_sensors ? "true" : "false", st.limp ? "true" : "false", st.alarms,
-              static_cast<int>(st.humidity));
+              st.waiting_sensors ? "true" : "false", st.limp ? "true" : "false", st.limp_level,
+              s.cfg.params.limp_max, st.alarms, static_cast<int>(st.humidity));
     o->printf("\"time_valid\":%s,\"unix\":%lu,\"hh\":%u,\"mm\":%u,\"billed_s\":%lu,\"pulses\":%lu,",
               s.time_valid ? "true" : "false", static_cast<unsigned long>(s.unix_time), s.hour, s.minute,
               static_cast<unsigned long>(st.billed_today_s), static_cast<unsigned long>(st.pulses_today));
@@ -175,6 +176,7 @@ void handleCmd(AsyncWebServerRequest* rq) {
     else if (!strcmp(c, "boost") && hv && v >= 1 && v <= 240) ok = post(ReqType::StartBoost, static_cast<int32_t>(v));
     else if (!strcmp(c, "stop")) ok = post(ReqType::StopBoost);
     else if (!strcmp(c, "arrive")) ok = post(ReqType::Arrive);
+    else if (!strcmp(c, "limp") && hv && v <= 1) ok = post(ReqType::SetLimpLevel, 0, v);   // v < 0: automatic
     else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2) {   // sets the three recovery_* parameters together
         static const int kRec[3] = {0, 2, 1};
         ok = true;

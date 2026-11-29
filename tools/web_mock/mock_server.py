@@ -13,7 +13,7 @@ PAGE = re.search(r'R"HTML\((.*)\)HTML"', open(SRC, encoding="utf-8").read(), re.
 ST = dict(t=19.6, t_room=19.55, rh=41.0, t_base=19.64, offset=1.38, sp=20.0, u=0.213, p=0.24, i=0.18, dew=6.1,
           src="FUSED", mode=0, period=0, heating=True, valve=True, reason="PULSE", next_s=102, lock_s=0,
           boost=False, boost_left_s=0, arrival=False, arrival_left_s=0, preheat=False, override=False,
-          waiting=False, limp=False, alarms=0, humidity=1, time_valid=False, unix=0, hh=0, mm=0,
+          waiting=False, limp=False, limp_level=-1, limp_max=0.3, alarms=0, humidity=1, time_valid=False, unix=0, hh=0, mm=0,
           billed_s=2040, pulses=9, node=True, node_age_s=12, rssi=-61, light=37, sd=True, relay=True,
           sched_day=390, sched_night=1350, scr_timeout=30, scr_max=180, scr_min=12, scr_auto=1,
           pairing=False, profile=1, fw="0.3", uptime_s=11520, reset="power-on")
@@ -91,6 +91,10 @@ class H(BaseHTTPRequestHandler):
                 ST.update(mode=int(v), sp={0: 20.0, 1: 20.0, 2: 18.5, 3: 7.0, 4: 7.0}[int(v)], arrival=False)
             elif c == "sp":
                 ST["sp"] = v
+            elif c == "limp":
+                ST.update(limp_level=v, u=max(0.0, v) if v >= 0 else 0.15)
+            elif c == "nosensor":   # mock only: simulate total sensor loss (LIMP) / recovery
+                ST.update(limp=bool(v), u=0.15, limp_level=-1, alarms=4 if v else 0, t=None if v else 19.6)
             elif c == "arrive":
                 ST.update(mode=0, sp=20.0, arrival=True, arrival_left_s=3600, valve=True, next_s=-1)
             elif c == "boost":

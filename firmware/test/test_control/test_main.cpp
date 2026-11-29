@@ -340,6 +340,39 @@ static void test_controller_limp_after_grace() {
     TEST_ASSERT_TRUE(opens >= 7 && opens <= 10);   // 0.15 duty -> one 3 min pulse every 20 min
 }
 
+// LIMP with a manual level: 0 closes at once and stays closed; a level sets the duty; a sensor
+// coming back makes the next fault automatic again.
+static void test_controller_limp_manual_level() {
+    Rig r;
+    r.c.begin(0, r.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort);
+    bool last = false;
+    int k = 0;
+    for (; k < 3600; ++k) last = r.step(0, /*room=*/false);
+    TEST_ASSERT_TRUE(r.c.status().limp);
+    // wait until a pulse is open, then switch the blind heating off: closes now, not after ON_MIN
+    while (!last && k < 7200) { last = r.step(0, false); ++k; }
+    TEST_ASSERT_TRUE(last);
+    r.c.setLimpLevel(0.0);
+    TEST_ASSERT_FALSE(r.step(0, false));
+    TEST_ASSERT_TRUE(r.c.status().reason == ValveReason::UserOff);
+    for (int j = 0; j < 2 * 3600; ++j) TEST_ASSERT_FALSE(r.step(0, false));
+    TEST_ASSERT_TRUE(r.c.status().limp);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, r.c.status().limp_level);
+    // manual 30 %: duty follows, OFF_MIN still respected by the FSM
+    r.c.setLimpLevel(0.30);
+    for (int j = 0; j < 600; ++j) r.step(0, false);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.30, r.c.status().u);
+    // above limp_max: capped
+    r.c.setLimpLevel(0.9);
+    r.step(0, false);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, r.p.limp_max, r.c.status().u);
+    // the room sensor answers again: back to normal control, manual level forgotten
+    r.c.setLimpLevel(0.0);
+    for (int j = 0; j < 60; ++j) r.step(19.0);
+    TEST_ASSERT_FALSE(r.c.status().limp);
+    TEST_ASSERT_TRUE(r.c.status().limp_level < 0.0);
+}
+
 static void test_controller_fail_off_never_opens() {
     Rig r;
     r.p.fail_policy = FailPolicy::FailOff;
@@ -701,6 +734,7 @@ int main(int, char**) {
     RUN_TEST(test_schedule_sanitize);
     RUN_TEST(test_humidity_math_and_advice);
     RUN_TEST(test_controller_limp_after_grace);
+    RUN_TEST(test_controller_limp_manual_level);
     RUN_TEST(test_controller_fail_off_never_opens);
     RUN_TEST(test_controller_off_mode_and_antifreeze);
     RUN_TEST(test_controller_boost_respects_lockout_and_expires);

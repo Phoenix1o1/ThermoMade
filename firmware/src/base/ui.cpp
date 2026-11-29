@@ -150,6 +150,12 @@ bool g_dirty_all = true;
 // optimistic setpoint shown right after a +/- press
 double g_pending_sp = 0;
 tmu::Deadline g_pending_until;
+// no valid temperature (LIMP): -/+ pick the manual heat level instead of the setpoint
+constexpr double kLimpLevels[] = {0.0, 0.10, 0.20, 0.30};
+double g_pending_limp = 0;
+tmu::Deadline g_limp_until;
+char c_splabel[16];
+uint16_t k_splabel;
 tmu::Deadline g_off_arm_until;     // OFF button armed (waiting for the confirming tap)
 int c_off = -1;
 // caches for change detection
@@ -222,6 +228,12 @@ void statusText(const Snapshot& s, char* out, size_t n, uint16_t* col) {
     *col = kFg;
     if (!st.heating_enabled) { snprintf(out, n, "Riscaldamento spento"); *col = kDim; return; }
     if (st.waiting_sensors) { snprintf(out, n, "Avvio: attendo i sensori..."); *col = kDim; return; }
+    if (st.limp && st.u <= 0.0) { snprintf(out, n, "Manuale: valvola chiusa"); *col = kDim; return; }
+    if (st.limp) {
+        *col = st.valve_open ? kAccent : kFg;
+        snprintf(out, n, "Manuale: aperta il %.0f%% del tempo", st.u * 100.0);
+        return;
+    }
     if (st.arrival) {
         *col = kAccent;
         if (st.valve_open)
@@ -246,7 +258,7 @@ void statusText(const Snapshot& s, char* out, size_t n, uint16_t* col) {
 void infoText(const Snapshot& s, char* out, size_t n, uint16_t* bg) {
     const uint16_t a = s.st.alarms;
     *bg = kAlarm;
-    if (s.st.limp) { snprintf(out, n, "EMERGENZA: nessun sensore valido"); return; }
+    if (s.st.limp) { snprintf(out, n, "Nessun sensore valido: livello manuale"); return; }
     if (a & tmc::kAlarmRoomLost) { snprintf(out, n, "Sensore stanza non risponde"); return; }
     if (a & tmc::kAlarmDisagree) { snprintf(out, n, "Sensori in disaccordo"); return; }
     if (a & tmc::kAlarmTimeUnknown) { snprintf(out, n, "Ora non impostata"); return; }
@@ -425,13 +437,17 @@ void graphPress(int16_t x, int16_t y) {
     }
 }
 
+// manual LIMP level on screen: the pending press, else what the controller runs
+double limpShown(const Snapshot& s) {
+    if (g_limp_until.active(millis())) return g_pending_limp;
+    return s.st.limp_level >= 0.0 ? (s.st.limp_level < s.cfg.params.limp_max ? s.st.limp_level : s.cfg.params.limp_max)
+                                  : s.st.u;
+}
+
 void drawHome(const Snapshot& s) {
     if (g_dirty_all) {
         g_lcd.fillScreen(kBg);
         g_lcd.drawFastHLine(0, 27, 320, kBtn);
-        g_lcd.setFont(&fonts::Font2);
-        g_lcd.setTextColor(kDim, kBg);
-        g_lcd.drawString("Impostata", 200, 31);
         c_active = -1;
     }
     char buf[48];
@@ -459,11 +475,20 @@ void drawHome(const Snapshot& s) {
     field(c_rh, sizeof c_rh, &k_rh, buf, 12, 104, 130, 22, &fonts::FreeSans12pt7b, kBlue, kBg);
     if (rh_redraw) graphIcon(150, 106);
 
-    // setpoint (optimistic while a +/- is pending)
-    const double sp = g_pending_until.active(millis()) ? g_pending_sp : s.st.sp;
-    if (s.st.heating_enabled) snprintf(buf, sizeof buf, "%.1f", sp);
-    else snprintf(buf, sizeof buf, "--");
-    field(c_sp, sizeof c_sp, &k_sp, buf, 196, 50, 110, 28, &fonts::FreeSansBold18pt7b, kFg, kBg, true);
+    // setpoint (optimistic while a +/- is pending); with no valid temperature: the manual level
+    field(c_splabel, sizeof c_splabel, &k_splabel, s.st.limp ? "Manuale" : "Impostata", 200, 31, 110, 16,
+          &fonts::Font2, s.st.limp ? kAccent : kDim, kBg);
+    if (s.st.limp) {
+        const double u = limpShown(s);
+        if (u <= 0.0) snprintf(buf, sizeof buf, "OFF");
+        else snprintf(buf, sizeof buf, "%.0f%%", u * 100.0);
+        field(c_sp, sizeof c_sp, &k_sp, buf, 196, 50, 110, 28, &fonts::FreeSansBold18pt7b, kAccent, kBg);
+    } else {
+        const double sp = g_pending_until.active(millis()) ? g_pending_sp : s.st.sp;
+        if (s.st.heating_enabled) snprintf(buf, sizeof buf, "%.1f", sp);
+        else snprintf(buf, sizeof buf, "--");
+        field(c_sp, sizeof c_sp, &k_sp, buf, 196, 50, 110, 28, &fonts::FreeSansBold18pt7b, kFg, kBg, true);
+    }
 
     // status + info lines
     uint16_t col = kFg;
@@ -532,6 +557,22 @@ void onPress(BtnId id, const Snapshot& s, bool repeat) {
     switch (id) {
         case kMinus:
         case kPlus: {
+            if (s.st.limp) {   // no sensor: step through OFF / 10 / 20 / 30 % (capped at limp_max)
+                const double cur = limpShown(s);
+                double next = cur;
+                if (id == kPlus) {
+                    for (double l : kLimpLevels)
+                        if (l > cur + 0.005 && l <= s.cfg.params.limp_max + 1e-9) { next = l; break; }
+                } else {
+                    for (double l : kLimpLevels)
+                        if (l < cur - 0.005) next = l;
+                }
+                if (next == cur) return;
+                g_pending_limp = next;
+                g_limp_until.arm(millis(), 2500);
+                post(ReqType::SetLimpLevel, 0, next);
+                return;
+            }
             if (!s.st.heating_enabled || s.mode == tmc::Mode::Off) return;   // OFF: nothing to adjust
             const double delta = id == kPlus ? 0.5 : -0.5;
             const double base = g_pending_until.active(millis()) ? g_pending_sp : s.st.sp;
@@ -717,6 +758,7 @@ void loop() {
     const uint32_t now = millis();
     light::poll(now, !g_on && now - g_off_since_ms >= 1000u);
     (void)g_pending_until.active(now);   // polled every loop so expired deadlines stay expired
+    (void)g_limp_until.active(now);
     (void)g_off_arm_until.active(now);
     if (g_on) {
         g_last_on_ms = now;

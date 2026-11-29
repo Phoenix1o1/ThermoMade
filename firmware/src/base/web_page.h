@@ -42,7 +42,7 @@ pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
 <div class="card">
  <div class="row">
   <div><div class="big" id="t">--.-°</div><div class="dim" id="rh"></div></div>
-  <div style="text-align:right"><div class="dim">Impostata</div><div class="sp" id="sp">--°</div>
+  <div style="text-align:right"><div class="dim" id="splabel">Impostata</div><div class="sp" id="sp">--°</div>
    <div class="row" style="justify-content:flex-end;margin-top:6px">
     <button class="sq" onclick="adj(-0.5)">−</button><button class="sq" onclick="adj(0.5)">+</button></div></div>
  </div>
@@ -106,7 +106,12 @@ const $=id=>document.getElementById(id);
 const post=(url,o)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},
   body:new URLSearchParams(o)}).then(r=>r.json()).catch(()=>({ok:false}));
 function cmd(c,v,more){return post('/api/cmd',Object.assign({c:c},v===undefined?{}:{v:v},more||{})).then(r=>{setTimeout(poll,400);return r})}
-function adj(d){if(!S)return;const hi=S.mode==3?12:25;let v=Math.min(hi,Math.max(5,S.sp+d));S.sp=v;$('sp').textContent=v.toFixed(1)+'°';cmd('sp',v)}
+const LL=[0,0.1,0.2,0.3];let limpUntil=0,limpPend=0;
+function limpShown(s){return Date.now()<limpUntil?limpPend:s.limp_level>=0?Math.min(s.limp_level,s.limp_max):s.u}
+function adj(d){if(!S)return;if(S.limp){const c=limpShown(S);let n=c;
+ if(d>0){const f=LL.find(l=>l>c+0.005&&l<=S.limp_max+1e-9);if(f!==undefined)n=f}else LL.forEach(l=>{if(l<c-0.005)n=l});
+ if(n==c)return;limpPend=n;limpUntil=Date.now()+2500;render();cmd('limp',n);return}
+ const hi=S.mode==3?12:25;let v=Math.min(hi,Math.max(5,S.sp+d));S.sp=v;$('sp').textContent=v.toFixed(1)+'°';cmd('sp',v)}
 function away(){if(S&&(S.mode==3||S.mode==4))cmd('arrive');else cmd('mode',3)}
 function off(){if(S&&S.mode==4)return;if(Date.now()<offArm){offArm=0;cmd('mode',4)}else{offArm=Date.now()+3000;render()}}
 const mmss=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
@@ -115,12 +120,13 @@ const mins=t=>{const a=t.split(':');return a.length==2?(+a[0])*60+(+a[1]):NaN};
 function statusText(s){
  if(!s.heating)return'Riscaldamento spento';
  if(s.waiting)return'Avvio: attendo i sensori…';
+ if(s.limp)return s.u<=0?'Manuale: valvola chiusa':'Manuale: aperta il '+Math.round(s.u*100)+'% del tempo';
  if(s.arrival)return s.valve?'Arrivo: riscaldo al massimo, '+Math.ceil(s.arrival_left_s/60)+' min':'Arrivo: la valvola apre tra '+s.lock_s+' s';
  if(s.valve)return s.next_s<0?'Riscaldamento continuo':'Riscaldamento: chiude tra '+mmss(s.next_s);
  if(s.next_s<0)return'Nessuna richiesta di calore';
  return(s.lock_s>0&&s.lock_s>=s.next_s?'Pausa valvola: riapre tra ':'In pausa: prossimo impulso tra ')+mmss(s.next_s)}
 function alarmText(s){const a=s.alarms;
- if(s.limp)return'EMERGENZA: nessun sensore valido';
+ if(s.limp)return'Nessun sensore valido: scegli il livello manuale con − +';
  if(a&1)return'Sensore stanza non risponde';if(a&8)return'Sensori in disaccordo';
  if(a&16)return'Ora non impostata';if(a&32)return'Valvola aperta da molto tempo';
  if(a&64)return'Superato il budget giornaliero';return''}
@@ -134,7 +140,9 @@ function render(){const s=S;if(!s)return;
  $('clock').textContent=s.time_valid?String(s.hh).padStart(2,'0')+':'+String(s.mm).padStart(2,'0'):'--:--';
  $('t').textContent=(s.t==null?'--.-':s.t.toFixed(1))+'°';$('t').className='big'+(s.valve?' hot':'');
  $('rh').textContent=s.rh==null?'':'Umidità '+s.rh.toFixed(0)+'%';
- $('sp').textContent=s.heating?s.sp.toFixed(1)+'°':'--';
+ $('splabel').textContent=s.limp?'Manuale (senza sensore)':'Impostata';
+ if(s.limp){const u=limpShown(s);$('sp').textContent=u<=0?'OFF':Math.round(u*100)+'%'}
+ else $('sp').textContent=s.heating?s.sp.toFixed(1)+'°':'--';
  $('status').textContent=statusText(s);$('status').className=s.valve?'hot':'';
  const al=alarmText(s);$('banner').style.display=al?'block':'none';$('banner').textContent=al;
  $('advice').textContent=s.humidity==2?'Aria secca: umidificare':s.humidity==3?'Aria umida: arieggiare':'';

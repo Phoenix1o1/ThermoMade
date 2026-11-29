@@ -275,6 +275,14 @@ When no valid control temperature exists ([03](03-architecture.md#failure-modes-
 as usual. Alarm on screen, LED purple, short beep every 10 min. `FAIL_OFF` policy is available
 for summer or if you prefer. Default = LIMP, because an unattended mountain house must not freeze.
 
+**Manual level (decided 2026-11-29).** Blind pulses make no sense when someone is in the house and
+can judge the room. While LIMP is active the Home −/+ (and the web page, console `limp`) pick the
+duty by hand: **OFF / 10 / 20 / 30 %** (capped at `limp_max`). OFF is a user OFF: the valve closes
+at once (ON_MIN does not apply, OFF_MIN still does on the next opening). The manual level is
+**not saved**: it is forgotten as soon as a temperature is valid again and at every boot, so a
+later sensor failure in the empty house starts at the automatic learned level again
+(`Controller::setLimpLevel`, `Status::limp_level`).
+
 ## 7. Parameters (defaults)
 
 | Name | Default | Range | Notes |

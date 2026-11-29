@@ -51,6 +51,7 @@ void help() {
         "  status | params | get <name> | set <name> <value>\n"
         "  mode auto|comfort|night|away|off      sp <degC>      boost <min>|off\n"
         "  arrive   (ARRIVO: back to AUTO + forced heating, see 'get arrival_force_min')\n"
+        "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
         "  time YYYY-MM-DD HH:MM[:SS]            (local time, Europe/Rome)\n"
         "  sched | sched default | sched <all|wk|we|mon..sun> HH:MM=C|N [HH:MM=C|N ...]\n"
         "  pair | forget-nodes\n"
@@ -273,6 +274,15 @@ void execute(char* line) {
     if (!strcmp(cmd, "arrive") || !strcmp(cmd, "arrivo")) {
         post(ReqType::Arrive);
         Serial.println("OK ARRIVO: AUTO + forced heating (ends early within arrival_stop_c of the setpoint)");
+        return;
+    }
+    if (!strcmp(cmd, "limp")) {
+        args();
+        long pct = 0;
+        if (a1 && !strcmp(a1, "auto")) { post(ReqType::SetLimpLevel, 0, -1.0); Serial.println("OK automatic"); return; }
+        if (!parseLong(a1, &pct) || pct < 0 || pct > 60) { Serial.println("ERR usage: limp auto|<0..60 %>"); return; }
+        post(ReqType::SetLimpLevel, 0, pct / 100.0);
+        Serial.println("OK (only used while no temperature is valid; capped at limp_max; forgotten at reboot)");
         return;
     }
     if (!strcmp(cmd, "time")) { cmdTime(save); return; }

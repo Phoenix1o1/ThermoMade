@@ -45,7 +45,14 @@ depend on the TM_LCD flags, see `firmware/README.md`).
   `In pausa: prossimo impulso tra m:ss`, `Pausa valvola: riapre tra m:ss` (OFF_MIN lockout),
   `Nessuna richiesta di calore`, `Avvio: attendo i sensori...`, `Riscaldamento spento`,
   `Arrivo: riscaldo al massimo, NN min`, `Arrivo: la valvola apre tra NN s`.
-- Red banner (highest first): `EMERGENZA: nessun sensore valido` (LIMP),
+- **No valid temperature (LIMP)**: the label `Impostata` becomes `Manuale` (orange) and the big
+  value shows the blind heat level (`15%` learned, or `OFF`). **−/+ step OFF / 10 / 20 / 30 %**;
+  OFF closes the valve at once. Status line `Manuale: aperta il 15% del tempo` /
+  `Manuale: valvola chiusa`. Back to automatic when a sensor answers again or after a reboot
+  ([04 §6](04-control-algorithm.md#6-fallback--limp)).
+
+  <img src="img/ui/home_limp.png" width="320"> <img src="img/ui/home_limp_off.png" width="320">
+- Red banner (highest first): `Nessun sensore valido: livello manuale` (LIMP),
   `Sensore stanza non risponde`, `Sensori in disaccordo`, `Ora non impostata`,
   `Valvola aperta da molto tempo`, `Superato il budget giornaliero`. Otherwise the humidity advice
   `Aria secca: umidificare` (< 35 %) / `Aria umida: arieggiare` (> 60 %).
@@ -300,6 +307,7 @@ Type `help`. Every change goes through the same validated request path as the to
 | `sp <degC>` | Setpoint (5–25 °C, as the +/− buttons) |
 | `boost <min>\|off` | Boost 1–240 min. Never shortens the 5 min valve pause. `boost off` also ends ARRIVO's forced hour |
 | `arrive` (or `arrivo`) | Same as the ARRIVO button |
+| `limp auto\|<0..60>` | No valid temperature: manual heat level in % (0 = valve closed, capped at `limp_max`), `auto` = learned level |
 | `time YYYY-MM-DD HH:MM[:SS]` | Set the clock (local time, Europe/Rome with DST). Best time source; the node RTC follows it |
 | `sched`, `sched default`, `sched <all\|wk\|we\|mon..sun> HH:MM=C HH:MM=N ...` | Show / edit the weekly program (max 4 slots per day) |
 | `pair`, `forget-nodes` | 60 s pairing window / forget all nodes |

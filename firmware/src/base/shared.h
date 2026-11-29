@@ -26,6 +26,7 @@ enum class ReqType : uint8_t {
     SetScreen,       // i = timeout s, v[0] = max brightness, v[1] = min brightness, v[2] = auto (<0: keep)
     SetTouchCal,     // v[0..6] = x_min x_max y_min y_max swap invx invy
     Arrive,          // ARRIVO: back to AUTO + forced start (tmc::Controller::arrive)
+    SetLimpLevel,    // d = manual duty with no valid temperature: <0 automatic, 0 valve closed, 0.1..0.3
 };
 struct Request {
     ReqType type = ReqType::SaveNow;

@@ -33,6 +33,7 @@ parameters), LDR light sensing + auto-brightness (D24). Bring-up: `firmware/READ
 **2026-11-29: base flashed on the real CYD.** v0.6 = Italian plain-word labels on AVANZATE, graph of
 room temperature / setpoint / valve (tap the big temperature; 1–48 h, RAM ring `history.cpp`, also
 on the web page), pulsing dots (blue = heat wanted, red = valve open), `TM_LCD_BGR=0` (D21 colours).
+v0.7 = manual LIMP level (no valid temperature: −/+ choose OFF/10/20/30 %, Home + web + `limp`).
 **Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
 `TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
@@ -47,6 +48,8 @@ app (Phase 3).
 3. **Only the valve FSM touches the relay pin** (GPIO 22). Relay energised = L→OPEN,
    de-energised = L→CLOSE. Hardware pull-down; safe through boot/flash/crash.
 4. Total sensor loss → **LIMP** (open-loop at learned duty, capped at 0.30) by default, not OFF.
+   The user may pick a manual LIMP level (OFF/10/20/30 %) on Home; it is never saved and resets
+   to automatic when a sensor returns or at boot (docs/04 §6).
 5. Setpoints are clamped to 5–25 °C at every input path.
 6. Control logic (`firmware/lib/tm_control`) is **pure C++ with injected time**: no Arduino
    includes, unit-tested natively, behaviour matching `tools/sim/thermal_sim.py`

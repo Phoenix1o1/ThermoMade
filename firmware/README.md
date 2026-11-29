@@ -100,7 +100,8 @@ a power cut.
 - `mode comfort`, `sp 25` (room colder than that): the lamp pulses — 3 min on, then off for at
   least 5 min; never less (hard rules).
 - Unplug the room node: after 5 min `room-lost`, control continues on the CYD sensor. Unplug the
-  DS18B20 too: LIMP after the grace time (`EMERGENZA` on screen), pulses at the learned duty.
+  DS18B20 too: LIMP after the grace time (red banner, `Manuale 15%`), pulses at the learned duty.
+  −/+ change the level (OFF closes the valve at once); plug a sensor back in → automatic again.
 - Power-cycle the base: valve stays closed for 5 min; the time comes back from the node RTC.
 - Check `/log/YYYY-MM-DD.csv` on a PC.
 

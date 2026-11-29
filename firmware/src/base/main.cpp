@@ -163,6 +163,14 @@ void handleRequest(const Request& r, uint32_t now) {
             g_ctl.arrive();
             logger::text("ARRIVO pressed", timekeeper::now());
             break;
+        case ReqType::SetLimpLevel: {
+            g_ctl.setLimpLevel(r.d);
+            char line[48];
+            if (r.d < 0) snprintf(line, sizeof line, "no sensor: manual level auto");
+            else snprintf(line, sizeof line, "no sensor: manual level %.0f%%", r.d * 100.0);
+            logger::text(line, timekeeper::now());
+            break;
+        }
         case ReqType::SetTouchCal: {
             TouchCal c;
             c.x_min = r.v[0];

@@ -78,6 +78,7 @@ struct Status {
     double u = 0.0, p = 0.0, i = 0.0, d = 0.0;
     bool coast = false;
     bool limp = false;
+    double limp_level = -1.0;     // manual LIMP duty chosen by the user, < 0 = automatic
     bool waiting_sensors = false;
     bool valve_open = false;
     ValveReason reason = ValveReason::Boot;
@@ -119,6 +120,11 @@ public:
     // early once T >= setpoint - arrival_stop_c. Then normal control with the arrival recovery.
     // OFF_MIN still applies (the FSM never reopens early).
     void arrive();
+    // No valid temperature (LIMP): the user picks the open-loop duty by hand. u < 0 = automatic
+    // (learned duty, the default), 0 = valve closed (a user OFF: closes at once), else the share
+    // of time open, capped at limp_max. Forgotten when a sensor comes back and at every boot, so
+    // a later fault in an empty house is still protected by the automatic level.
+    void setLimpLevel(double u);
     // Forget what was learned: the duty per band (back to I0) and/or the CYD sensor offset.
     void resetLearning(bool duty, bool offset);
     bool paramsChanged() { bool c = params_dirty_; params_dirty_ = false; return c; }
@@ -193,6 +199,7 @@ private:
     uint64_t open_streak_ms_ = 0;
     TempSource last_src_ = TempSource::None;
     bool last_limp_ = false;
+    double limp_level_ = -1.0;       // manual LIMP duty, < 0 = automatic (setLimpLevel)
     bool last_open_ = false;
     uint16_t last_alarms_ = 0;
 

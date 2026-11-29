@@ -248,11 +248,17 @@ bool Controller::update(const ControllerInputs& in) {
         if (grace) {
             rq.demand = false;
             rq.close_reason = ValveReason::Boot;
+        } else if (p_.fail_policy == FailPolicy::Limp && limp_level_ == 0.0) {
+            limp = true;   // the user switched the blind heating off: valve closed (user OFF)
+            rq.force_close = true;
+            rq.close_reason = ValveReason::UserOff;
+            u_ = 0.0;
         } else if (p_.fail_policy == FailPolicy::Limp) {
             limp = true;
-            // open-loop at the learned steady-state duty of the current band
+            // open-loop at the learned steady-state duty of the current band, or the user's level
             const double learned = pid_.i();
-            u_ = clampD(learned > 0.0 ? learned : p_.limp_default, p_.limp_min, p_.limp_max);
+            u_ = limp_level_ > 0.0 ? clampD(limp_level_, 0.0, p_.limp_max)
+                                   : clampD(learned > 0.0 ? learned : p_.limp_default, p_.limp_min, p_.limp_max);
             const PulseTargets t = pulseTargets(p_, u_);
             rq.demand = t.demand;
             rq.on_target_ms = t.on_ms;
@@ -334,6 +340,7 @@ bool Controller::update(const ControllerInputs& in) {
         pushEvent(limp ? EventType::LimpEnter : EventType::LimpExit, 0, 0, static_cast<float>(u_));
         last_limp_ = limp;
     }
+    if (have_t) limp_level_ = -1.0;   // a sensor is back: the next fault starts automatic again
 
     // ---- humidity ----
     double rh = fo.rh_room;
@@ -360,6 +367,7 @@ bool Controller::update(const ControllerInputs& in) {
     st_.d = pid_.d();
     st_.coast = pid_.coasting();
     st_.limp = limp;
+    st_.limp_level = limp_level_;
     st_.waiting_sensors = grace;
     st_.valve_open = open;
     st_.reason = fsm_.reason();
@@ -388,6 +396,11 @@ bool Controller::update(const ControllerInputs& in) {
     last_alarms_ = al;
     st_.alarms = al;
     return open;
+}
+
+void Controller::setLimpLevel(double u) {
+    if (!(u == u) || u < 0.0) limp_level_ = -1.0;   // NaN / negative: automatic
+    else limp_level_ = u > 1.0 ? 1.0 : u;           // capped at limp_max when used
 }
 
 void Controller::resetLearning(bool duty, bool offset) {

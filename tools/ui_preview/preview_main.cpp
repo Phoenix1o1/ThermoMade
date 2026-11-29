@@ -128,6 +128,30 @@ int main(int argc, char** argv) {
     g_snap.st.humidity = tmc::HumidityAdvice::Ok;
     g_snap.st.fusion.rh_room = 41;
 
+    // no valid temperature (LIMP): -/+ pick the manual level
+    {
+        const Snapshot keep = g_snap;
+        g_snap.st.limp = true;
+        g_snap.st.u = 0.15;
+        g_snap.st.limp_level = -1.0;
+        g_snap.st.fusion.src = tmc::TempSource::None;
+        g_snap.st.fusion.rh_room = -1;
+        g_snap.st.alarms = tmc::kAlarmNoSensor | tmc::kAlarmRoomLost;
+        g_snap.st.reason = tmc::ValveReason::Limp;
+        shot("home_limp");
+        g_requests.clear();
+        tap(213, 104);   // - : 15 % -> 10 %
+        tap(213, 104);   // - : 10 % -> OFF
+        printf("LIMP requests: %zu, last level %.2f\n", g_requests.size(), g_requests.empty() ? -9.0 : g_requests.back().d);
+        g_snap.st.limp_level = 0.0;
+        g_snap.st.u = 0.0;
+        g_snap.st.valve_open = false;
+        g_snap.st.next_action_s = UINT32_MAX;
+        shot("home_limp_off");
+        g_snap = keep;
+        run(3000);
+    }
+
     // house empty: VIA -> the 4th button becomes ARRIVO
     g_snap.mode = g_snap.st.mode = tmc::Mode::Away;
     g_snap.st.sp = 7.0;
