@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
 #include <Update.h>
+#include <atomic>
 #include <cmath>
 #include "base_config.h"
 #include "history.h"
@@ -14,6 +15,9 @@
 namespace {
 AsyncWebServer g_srv(80);
 bool g_ota_ok = false;
+bool g_ota_denied = false;
+std::atomic<uint32_t> g_ota_until_ms{0};
+std::atomic<bool> g_ota_window{false};
 
 // request argument from the form body or the query string; nullptr if absent
 const char* arg(AsyncWebServerRequest* rq, const char* name) {
@@ -103,6 +107,7 @@ void handleStatus(AsyncWebServerRequest* rq) {
         o->printf("\"profile\":%d,", profileOf(s.cfg.params));
     }
     o->printf("\"pairing\":%s,", s.pairing_open ? "true" : "false");
+    o->printf("\"ota_left_s\":%lu,", static_cast<unsigned long>(web::updateWindowLeftS()));
     o->printf("\"fw\":\"%d.%d\",\"uptime_s\":%lu,\"reset\":\"%s\"}", TM_FW_MAJOR, TM_FW_MINOR,
               static_cast<unsigned long>(st.uptime_ms / 1000u), s.reset_reason);
     rq->send(o);
@@ -224,23 +229,44 @@ void begin() {
         "/api/update", HTTP_POST,
         [](AsyncWebServerRequest* rq) {
             const bool ok = g_ota_ok && Update.isFinished() && !Update.hasError();
-            reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
+            if (g_ota_denied) reply(rq, false, "update not enabled: SISTEMA -> AGGIORNA FW on the thermostat");
+            else reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
+            g_ota_denied = false;
             if (ok) post(ReqType::Reboot);
             g_ota_ok = false;
         },
         [](AsyncWebServerRequest*, String, size_t index, uint8_t* data, size_t len, bool final) {
             if (index == 0) {
                 Update.abort();   // drop a previous broken upload
-                g_ota_ok = len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
+                g_ota_denied = web::updateWindowLeftS() == 0;
+                if (g_ota_denied) Serial.println("[ota] upload REFUSED: not enabled on the device (SISTEMA -> AGGIORNA FW)");
+                g_ota_ok = !g_ota_denied && len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
                 Serial.printf("[ota] upload started: %s\n", g_ota_ok ? "ok" : "REJECTED (not an ESP32 image?)");
             }
             if (g_ota_ok && len && Update.write(data, len) != len) g_ota_ok = false;
             if (final && g_ota_ok) g_ota_ok = Update.end(true);
-            if (final) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
+            if (final && !g_ota_denied) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
+            if (final && g_ota_ok) web::allowUpdate(0);   // one image per window
         });
     g_srv.onNotFound([](AsyncWebServerRequest* rq) { rq->send(404, "text/plain", "not found"); });
     g_srv.begin();
     Serial.println("[web] http://192.168.4.1");
+}
+
+void allowUpdate(uint32_t minutes) {
+    g_ota_until_ms = millis() + minutes * 60000u;
+    g_ota_window = minutes > 0;
+    Serial.printf("[ota] firmware upload %s\n", minutes ? "enabled for a few minutes" : "disabled");
+}
+
+uint32_t updateWindowLeftS() {
+    if (!g_ota_window) return 0;
+    const int32_t left = static_cast<int32_t>(g_ota_until_ms.load() - millis());
+    if (left <= 0) {
+        g_ota_window = false;
+        return 0;
+    }
+    return static_cast<uint32_t>(left) / 1000u + 1u;
 }
 
 }  // namespace web

@@ -19,7 +19,9 @@ tools/check.sh --quick   # without the firmware builds
 1. VS Code + the PlatformIO extension. Open the `firmware/` folder (not the repo root).
 2. The first build downloads the pinned pioarduino platform (~600 MB).
 3. Copy `include/secrets.h.example` to `include/secrets.h` and set the AP password
-   (WPA2, ≥ 8 characters). `secrets.h` is git-ignored.
+   (WPA2, ≥ 8 characters) and the radio key `TM_NET_KEY`. `secrets.h` is git-ignored.
+   **Build the base and every sensor from the same `secrets.h`**: radio frames are signed with
+   that key (protocol v2) and a sensor with another key is ignored, also when pairing.
 4. Check the relay module type and set `TM_RELAY_ACTIVE_HIGH` in `platformio.ini`
    ([docs/05 "Relay module input"](../docs/05-hardware.md#relay-module-input-which-kind-decision-d18-open)).
    Wrong flag = relay **on** when it should be off.
@@ -117,7 +119,7 @@ pio device monitor -e node8266_sht31     # "status", "forget"
 Keep the sensor a few cm away from the board on wires: the ESP8266 (and the OLED) warm the air
 around them by a few tenths of a degree.
 
-Pairing: on the base `pair` (or hidden page SENSORI → ACCOPPIA SENSORE), then power or reset
+Pairing: on the base `pair` (or hidden page SENSORI → ACCOPPIA), then power or reset
 the node within 60 s. The first paired node becomes the room sensor. The node LED blinks on each ACK.
 Re-pair: hold the node's BOOT button 3 s (or `forget` on its console).
 

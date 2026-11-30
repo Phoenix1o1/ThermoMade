@@ -6,6 +6,7 @@
 #include "radio_base.h"
 #include "shared.h"
 #include "touch.h"
+#include "web.h"
 
 uint32_t g_now_ms = 1000;
 uint32_t millis() { return g_now_ms; }
@@ -36,10 +37,18 @@ void startTask() {}
 void openPairing() { g_pairing = true; }
 bool pairingOpen() { return g_pairing; }
 void forgetAll() {}
+bool sendCommand(uint8_t) { return true; }
+bool commandPending() { return false; }
 bool roomPaired() { return true; }
 int8_t roomRssi() { return -61; }
 uint32_t roomAgeS() { return 12; }
 }  // namespace radio_base
+
+namespace web {
+void begin() {}
+void allowUpdate(uint32_t) {}
+uint32_t updateWindowLeftS() { return 0; }
+}  // namespace web
 
 namespace logger {
 void begin() {}

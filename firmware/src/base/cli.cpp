@@ -8,7 +8,9 @@
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
+#include "tm_protocol.h"
 #include "ui.h"
+#include "web.h"
 
 namespace {
 
@@ -55,7 +57,8 @@ void help() {
         "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
         "  time YYYY-MM-DD HH:MM[:SS]            (local time, Europe/Rome)\n"
         "  sched | sched default | sched <all|wk|we|mon..sun> HH:MM=C|N [HH:MM=C|N ...]\n"
-        "  pair | forget-nodes\n"
+        "  pair | forget-nodes | node identify|reboot|forget   (room node, after its next report)\n"
+        "  ota [off]   (allow a firmware upload from the web page for 10 min)\n"
         "  touch on|off | cal <xmin> <xmax> <ymin> <ymax> <swap> <invx> <invy>\n"
         "  screen <timeout_s> [max 10-255] [min 1-255] [auto 0/1]\n"
         "  reset-learning duty|offset|all | save | reboot | factory YES");
@@ -292,6 +295,23 @@ void execute(char* line) {
     if (!strcmp(cmd, "sched")) { cmdSched(save); return; }
     if (!strcmp(cmd, "pair")) { radio_base::openPairing(); Serial.println("OK pairing open for 60 s"); return; }
     if (!strcmp(cmd, "forget-nodes")) { radio_base::forgetAll(); Serial.println("OK all nodes forgotten"); return; }
+    if (!strcmp(cmd, "node")) {
+        args();
+        uint8_t c = 0;
+        if (a1 && !strcmp(a1, "identify")) c = tmp::kCmdIdentify;
+        else if (a1 && !strcmp(a1, "reboot")) c = tmp::kCmdReboot;
+        else if (a1 && !strcmp(a1, "forget")) c = tmp::kCmdForget;
+        if (!c) { Serial.println("ERR usage: node identify|reboot|forget"); return; }
+        Serial.println(radio_base::sendCommand(c) ? "OK sent after the node's next report (<= 30 s)" : "ERR no room node paired");
+        return;
+    }
+    if (!strcmp(cmd, "ota")) {
+        args();
+        const bool off = a1 && !strcmp(a1, "off");
+        web::allowUpdate(off ? 0 : 10);
+        Serial.println(off ? "OK firmware upload disabled" : "OK firmware upload allowed for 10 min (web page)");
+        return;
+    }
     if (!strcmp(cmd, "touch")) {
         args();
         const bool on = a1 && !strcmp(a1, "on");

@@ -9,7 +9,9 @@
 #include "param_table.h"
 #include "radio_base.h"
 #include "tm_deadline.h"
+#include "tm_protocol.h"
 #include "tm_util.h"
+#include "web.h"
 
 namespace {
 
@@ -401,7 +403,9 @@ void buildSensors(const Snapshot& s, Row* r) {
     else snprintf(r[1].a, sizeof r[1].a, "CYD: sonda DS18B20 assente");
     snprintf(r[1].b, sizeof r[1].b, "correzione: %.1f h di dati (%s)", f.offset_learned_s / 3600.0,
              f.offset_ready ? "in uso" : "non in uso");
-    buttons(r[2], s.pairing_open ? "ACCOPPIAMENTO APERTO" : "ACCOPPIA SENSORE", "", s.pairing_open ? 1 : 0);
+    buttons(r[2], s.pairing_open ? "IN ASCOLTO" : "ACCOPPIA",
+            radio_base::commandPending() ? "IN ATTESA..." : "IDENTIFICA",
+            static_cast<uint8_t>((s.pairing_open ? 1 : 0) | (radio_base::commandPending() ? 2 : 0)));
     buttons(r[3], confirmLabel(3, 0, "DIMENTICA"), confirmLabel(3, 1, "AZZERA CORR."),
             static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
     const char* n = noteFor(kSensors);
@@ -465,7 +469,12 @@ void buildSystem(const Snapshot& s, Row* r) {
     buttons(r[2], "SPENTO (OFF)", "SALVA ADESSO", s.mode == tmc::Mode::Off ? 1 : 0);
     buttons(r[3], confirmLabel(3, 0, "RIAVVIA"), confirmLabel(3, 1, "AZZERA APPR."),
             static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
-    buttons(r[4], confirmLabel(4, 0, "RIPRISTINO DI FABBRICA"), "", confirmHot(4, 0));
+    char ota[24];
+    const uint32_t left = web::updateWindowLeftS();
+    if (left) snprintf(ota, sizeof ota, "AGGIORNA FW (%lu')", static_cast<unsigned long>((left + 59) / 60));
+    else snprintf(ota, sizeof ota, "AGGIORNA FW");
+    buttons(r[4], confirmLabel(4, 0, "AZZERA TUTTO"), ota,
+            static_cast<uint8_t>(confirmHot(4, 0) | (left ? 2 : 0)));
 }
 
 void build(const Snapshot& s, Row* r) {
@@ -551,7 +560,10 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             }
             break;
         case kSensors:
-            if (row == 2) radio_base::openPairing();
+            if (row == 2 && code == kLeft) radio_base::openPairing();
+            if (row == 2 && code == kRight)
+                note(radio_base::sendCommand(tmp::kCmdIdentify) ? "Il sensore lampeggia entro 30 s"
+                                                                 : "Nessun sensore accoppiato");
             if (row == 3 && code == kLeft && confirmTap(3, 0)) { radio_base::forgetAll(); note("Sensori dimenticati"); }
             if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 2); note("Correzione CYD azzerata"); }
             break;
@@ -579,7 +591,11 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             if (row == 2 && code == kRight) { post(ReqType::SaveNow); note("Salvato"); }
             if (row == 3 && code == kLeft && confirmTap(3, 0)) post(ReqType::Reboot);
             if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 3); note("Apprendimento azzerato"); }
-            if (row == 4 && confirmTap(4, 0)) post(ReqType::FactoryReset);
+            if (row == 4 && code == kLeft && confirmTap(4, 0)) post(ReqType::FactoryReset);
+            if (row == 4 && code == kRight) {
+                if (web::updateWindowLeftS()) { web::allowUpdate(0); note("Aggiornamento chiuso"); }
+                else { web::allowUpdate(10); note("Aggiornamento dal telefono: 10 min"); }
+            }
             break;
         default: break;
     }

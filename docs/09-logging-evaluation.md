@@ -19,6 +19,9 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
 - Each line is appended and the file closed again: a power cut loses at most one line.
 - When the card is more than 90 % full the oldest daily files are deleted (checked once a day).
   A year of logs is ~60 MB.
+- `events.csv` above 1 MB and `notime.csv` above 4 MB become `events-old.csv` / `notime-old.csv`
+  (replacing the previous one) and a new file starts (checked every 10 min). `tm_logs.py` reads
+  only the current files.
 - Planned: a RAM ring buffer of 24 h for the web charts, a header line with the parameters.
 
 ### Events (`/log/events.csv`, implemented in v0.1)

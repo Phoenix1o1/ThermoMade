@@ -6,6 +6,13 @@
 // API reference: docs/07-user-interface.md "Web page and JSON API".
 #pragma once
 
+#include <cstdint>
+
 namespace web {
 void begin();   // after the Wi-Fi AP is up
+// Firmware upload (/api/update) is refused unless enabled on the device itself: SISTEMA ->
+// AGGIORNA FW on the touch screen, or `ota` on the serial console. Anyone who knows the Wi-Fi
+// password could otherwise flash any firmware and bypass every hard rule.
+void allowUpdate(uint32_t minutes);   // 0 = close now
+uint32_t updateWindowLeftS();         // 0 = closed
 }

@@ -100,6 +100,29 @@ bool appendLine(const char* path, const char* header, const char* line) {
     return ok;
 }
 
+// events.csv and notime.csv grow forever otherwise: above the limit the file becomes
+// <name>-old.csv (replacing the previous one) and a new one starts. Checked every 10 min.
+void rotateIfBig(const char* path, const char* old_path, size_t max_bytes) {
+    File f = SD.open(path, FILE_READ);
+    if (!f) return;
+    const size_t sz = f.size();
+    f.close();
+    if (sz <= max_bytes) return;
+    SD.remove(old_path);
+    SD.rename(path, old_path);
+    Serial.printf("[log] %s rotated (%lu bytes)\n", path, static_cast<unsigned long>(sz));
+}
+
+void rotateLogs() {
+    static uint32_t last_ms = 0;
+    static bool first = true;
+    if (!first && millis() - last_ms < 600000u) return;
+    first = false;
+    last_ms = millis();
+    rotateIfBig("/log/events.csv", "/log/events-old.csv", 1024u * 1024u);
+    rotateIfBig("/log/notime.csv", "/log/notime-old.csv", 4u * 1024u * 1024u);
+}
+
 // Keep 10 % of the card free: delete the oldest daily files (once per day).
 void housekeeping() {
     const uint64_t total = SD.totalBytes();
@@ -130,6 +153,7 @@ void fmtFloat(char* out, size_t n, float v, bool valid, int dec) {
 }
 
 bool write(const LogItem& it) {
+    rotateLogs();
     char local[24];
     localStamp(it.unix, local, sizeof local);
     char line[320];
