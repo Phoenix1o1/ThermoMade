@@ -54,6 +54,7 @@ const char* resetReason() {
 #endif
 
 bool g_link_ok = false;   // last report reached the base and got its ACK
+uint16_t g_tel_seq = 0;   // seq of the last telemetry sent (the base echoes it in the ACK)
 tmp::Ack g_ack = {};      // last ACK from the base (setpoint, house temperature, valve) for the OLED
 bool g_have_ack = false;
 
@@ -82,6 +83,7 @@ void handleFrame(const RxFrame& f) {
     union { tmp::Ack ack; tmp::Cmd cmd; } u;
     const uint8_t type = tmp::validate(f.data, f.len, p.net_id, &u, sizeof u);
     if (type == tmp::kAck) {
+        if (u.ack.h.seq != 0 && u.ack.h.seq != g_tel_seq) return;   // late ACK of an older report
         ++g_acked;
         ledPulse(30);
         g_ack = u.ack;
@@ -146,10 +148,12 @@ void report() {
     }
     const size_t len = tmp::telemetryLength(t.count);
     ++g_reports;
+    g_tel_seq = t.h.seq;
     bool ok = g_radio.sendToBase(reinterpret_cast<const uint8_t*>(&t), len);
     if (!ok && ++g_fail_streak >= cfg::kFailsBeforeRescan) {
-        Serial.println("[radio] base unreachable, scanning channels");
-        ok = g_radio.rescan(reinterpret_cast<const uint8_t*>(&t), len);
+        // The base answers a HELLO from a known node at any time, with its real channel.
+        Serial.println("[radio] base unreachable, asking for its channel (HELLO)");
+        if (g_radio.helloSweep(tmp::kNodeRoom)) ok = g_radio.sendToBase(reinterpret_cast<const uint8_t*>(&t), len);
     }
     if (!ok) g_link_ok = false;
     if (ok) {
@@ -158,13 +162,14 @@ void report() {
         drainRx(cfg::kAckWaitMs);
         // The radio-level ACK only proves that some device with the base's MAC is on air. If the
         // base no longer answers with its own ACK frame (it forgot this node, or its network id
-        // changed after a settings reset), go back to HELLO so the pairing can be renewed.
+        // changed after a settings reset), send a HELLO so the pairing can be renewed. The stored
+        // pairing stays until a HelloAck replaces it (the base may just be busy or restarting).
         g_link_ok = g_acked != acked_before;
         if (g_acked != acked_before) g_noack_streak = 0;
         else if (++g_noack_streak >= kNoAckBeforeHello) {
-            Serial.println("[radio] base does not answer our reports: back to HELLO");
+            Serial.println("[radio] base does not answer our reports: HELLO");
             g_noack_streak = 0;
-            g_radio.forget();
+            g_radio.helloSweep(tmp::kNodeRoom);
         }
     }
     if (g_last.ok)
@@ -231,7 +236,11 @@ void setup() {
     display::begin();
     g_sensor.begin();
     g_rtc.begin(Wire);
-    g_radio.begin();
+    if (!g_radio.begin()) {
+        Serial.println("[radio] init failed: restarting in 5 s");
+        delay(5000);
+        ESP.restart();
+    }
 #if defined(ESP32)
     enableLoopWDT();   // loop() must return within the task-watchdog timeout (5 s)
 #endif                 // ESP8266: the core's software watchdog (loop must yield within ~3 s)
@@ -270,6 +279,7 @@ void loop() {
             ledPulse(50);
             g_radio.helloSweep(tmp::kNodeRoom);
         }
+        g_next_report_ms = now + 2000;   // first report soon after pairing, never a stale deadline
         delay(10);
         return;
     }

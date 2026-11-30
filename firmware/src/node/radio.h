@@ -30,7 +30,6 @@ public:
     // Paired: send a frame with MAC-level retries. Returns true if the base acknowledged it.
     bool sendToBase(const uint8_t* data, size_t len);
     // Paired but lost: try every channel until the base acknowledges a frame on one.
-    bool rescan(const uint8_t* data, size_t len);
 
     // Next received frame (from the Wi-Fi task queue), validated against our network id.
     bool receive(RxFrame& f, uint32_t wait_ms);

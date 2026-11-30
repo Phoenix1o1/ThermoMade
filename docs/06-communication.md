@@ -68,6 +68,8 @@ Rules:
 
 - Receivers **ignore** frames with the wrong magic, a different `net_id`, an unknown major
   `version`, or a length that doesn't match `count`.
+- `TM_ACK` echoes the `seq` of the telemetry it answers; the node ignores an ACK for an older
+  report (a base before 2026-11-30 sends 0, which is accepted).
 - **Adding a new reading kind never breaks old firmware.** Unknown kinds are skipped.
 - A breaking change bumps `version`. The base accepts v1 and v2 during migration.
 - One shared header file (`firmware/lib/tm_protocol/`) is used by every firmware, so the structs

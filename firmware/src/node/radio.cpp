@@ -282,23 +282,6 @@ bool Radio::sendToBase(const uint8_t* data, size_t len) {
     return false;
 }
 
-bool Radio::rescan(const uint8_t* data, size_t len) {
-    if (!pair_.paired) return false;
-    for (uint8_t ch = 1; ch <= 13; ++ch) {
-        setChannel(ch);
-        if (sendRaw(pair_.base_mac, data, len)) {
-            if (ch != pair_.channel) {
-                Serial.printf("[radio] base found on channel %u (was %u)\n", ch, pair_.channel);
-                pair_.channel = ch;
-                save();
-            }
-            return true;
-        }
-    }
-    setChannel(pair_.channel);
-    return false;
-}
-
 bool Radio::helloSweep(uint8_t node_type) {
     tmp::Hello h = {};
     tmp::initHeader(h.h, tmp::kHello, 0, nextSeq());
@@ -315,6 +298,9 @@ bool Radio::helloSweep(uint8_t node_type) {
             tmp::HelloAck a;
             if (tmp::validate(f.data, f.len, 0, &a, sizeof a) != tmp::kHelloAck) continue;
             if (memcmp(a.base_mac, f.mac, 6) != 0 || a.h.net_id == 0 || a.channel < 1 || a.channel > 13) continue;
+            if (pair_.paired && memcmp(pair_.base_mac, a.base_mac, 6) != 0) halDelPeer(pair_.base_mac);
+            if (pair_.paired && a.channel != pair_.channel)
+                Serial.printf("[radio] base is on channel %u now (was %u)\n", a.channel, pair_.channel);
             pair_.paired = true;
             memcpy(pair_.base_mac, a.base_mac, 6);
             pair_.net_id = a.h.net_id;
@@ -328,7 +314,7 @@ bool Radio::helloSweep(uint8_t node_type) {
             return true;
         }
     }
-    setChannel(1);
+    setChannel(pair_.paired ? pair_.channel : 1);   // not found: keep the stored pairing
     return false;
 }
 
