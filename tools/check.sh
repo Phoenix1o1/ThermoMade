@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One command to check everything; prints one line per step and the log tail only on failure.
-#   tools/check.sh          all steps (tests, 3 firmware builds, golden vectors, screens, web page, log tool)
+#   tools/check.sh          all steps (tests, every firmware build + warnings, golden vectors, screens, web page, log tool)
 #   tools/check.sh --quick  no firmware builds / screen render (seconds instead of minutes)
 set -uo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -13,8 +13,11 @@ step() {  # step "name" command...
 cd "$repo/firmware"
 step "unit tests (native)" pio test -e native
 if [ $quick = 0 ]; then
-  for e in base_cyd node_sht4x node_sht31 node_dht22 node8266_sht31 node8266_dht22 heltec8_sht31; do step "build $e" pio run -e "$e"; done
-  step "no warnings in our code (base)" bash -c "! (touch src/base/main.cpp; pio run -e base_cyd 2>&1 | grep -E '(src|lib/tm_)[^ ]*: warning')"
+  # clean builds, so every file of ours is compiled and its warnings are seen (not just the touched ones)
+  for e in base_cyd node_sht4x node_sht31 node_dht22 node8266_sht31 node8266_sht4x node8266_dht22            heltec8_sht31 heltec8_sht4x heltec8_dht22; do
+    step "build $e" bash -c "pio run -e $e -t clean >/dev/null 2>&1; pio run -e $e > '$tmp/build_$e.log' 2>&1 || { tail -15 '$tmp/build_$e.log'; exit 1; }"
+  done
+  step "no warnings in our code (all builds)" bash -c "! grep -hE '(src|lib/tm_)[^ ]*: warning' $tmp/build_*.log"
 fi
 cd "$repo"
 step "golden vectors match the simulator" bash -c "cd tools/sim && python3 gen_golden.py $tmp/golden.h >/dev/null && diff -q $tmp/golden.h ../../firmware/test/test_golden/golden_data.h"
