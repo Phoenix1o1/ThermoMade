@@ -36,6 +36,9 @@ void Controller::begin(uint32_t now_ms, const ControlParams& params, const WeekS
     pid_ran_ = false;
     have_last_sp_ = false;
     recovering_ = false;
+    last_open_total_ms_ = 0;   // the FSM counters restart at 0 in fsm_.begin(): no wrapped deltas
+    last_opens_total_ = 0;
+    limp_level_ = -1.0;        // the manual LIMP level is never kept across a restart
     pushEvent(EventType::Boot, static_cast<uint8_t>(mode_));
 }
 
@@ -230,10 +233,12 @@ bool Controller::update(const ControllerInputs& in) {
         rq.force_close = true;
         rq.close_reason = ValveReason::UserOff;
         u_ = 0.0;
+        pid_.resetFilter();   // after OFF the PI restarts from the reading of that moment
     } else if (!in.plant_on) {
         rq.force_close = true;
         rq.close_reason = ValveReason::PlantOff;
         u_ = 0.0;
+        pid_.resetFilter();   // not from a reading many hours old (the room cooled meanwhile)
     } else if ((boost_ || arrival_) && have_t) {   // blind forcing is not allowed: no sensor -> LIMP path
         // forced heating: open as soon as the FSM allows (OFF_MIN is never shortened)
         const ValveReason why = boost_ ? ValveReason::Boost : ValveReason::Arrival;
@@ -280,6 +285,7 @@ bool Controller::update(const ControllerInputs& in) {
         rq.open_reason = ValveReason::Classic;
         rq.close_reason = ValveReason::TargetReached;
         u_ = classic_call_ ? 1.0 : 0.0;
+        pid_.resetFilter();   // ALTERNATED: the next pulse day starts from today's reading
     } else {
         if (pid_due) {
             const double dt_s = static_cast<double>(pid_acc_ms_) / 1000.0;

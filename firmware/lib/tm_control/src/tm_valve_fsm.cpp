@@ -19,7 +19,9 @@ void ValveFsm::begin(uint32_t now_ms, bool start_unlocked) {
     opens_total_ = 0;
     hist_n_ = hist_i_ = 0;
     reason_ = ValveReason::Boot;
-    next_action_ms_ = start_unlocked ? kForeverMs : static_cast<uint32_t>(p_->off_min_s) * 1000u;
+    latched_on_ms_ = 0;
+    latched_off_ms_ = static_cast<uint32_t>(p_->off_min_s) * 1000u;
+    next_action_ms_ = start_unlocked ? kForeverMs : latched_off_ms_;
 }
 
 void ValveFsm::advance(uint32_t now_ms) {
@@ -43,14 +45,14 @@ bool ValveFsm::cycleLimitReached() const {
 
 uint32_t ValveFsm::lockoutRemainingMs() const {
     if (open_) return 0;
-    const uint32_t off_min = p_->off_min_s * 1000u;
+    const uint32_t off_min = maxU(p_->off_min_s * 1000u, latched_off_ms_);
     return elapsed_ms_ >= off_min ? 0 : off_min - elapsed_ms_;
 }
 
 bool ValveFsm::step(uint32_t now_ms, const ValveRequest& rq) {
     advance(now_ms);
-    const uint32_t on_min = p_->on_min_s * 1000u;
-    const uint32_t off_min = p_->off_min_s * 1000u;
+    const uint32_t on_min = maxU(p_->on_min_s * 1000u, latched_on_ms_);
+    uint32_t off_min = maxU(p_->off_min_s * 1000u, latched_off_ms_);
 
     if (open_) {
         if (rq.force_close) {
@@ -68,7 +70,9 @@ bool ValveFsm::step(uint32_t now_ms, const ValveRequest& rq) {
                 return true;
             }
         }
-        // just closed: lockout starts now
+        // just closed: lockout starts now, with the OFF_MIN in force at this moment
+        latched_off_ms_ = p_->off_min_s * 1000u;
+        off_min = latched_off_ms_;
         next_action_ms_ = rq.demand && !rq.force_close ? maxU(off_min, rq.off_target_ms) : kForeverMs;
         if (next_action_ms_ != kForeverMs && next_action_ms_ >= kSatMax) next_action_ms_ = kForeverMs;
         return false;
@@ -89,12 +93,13 @@ bool ValveFsm::step(uint32_t now_ms, const ValveRequest& rq) {
         }
         open_ = true;
         elapsed_ms_ = 0;
+        latched_on_ms_ = p_->on_min_s * 1000u;
         ++opens_total_;
         open_hist_[hist_i_] = uptime_ms_;
         hist_i_ = (hist_i_ + 1) % kHist;
         if (hist_n_ < kHist) ++hist_n_;
         reason_ = rq.open_reason;
-        const uint32_t on_need = maxU(on_min, rq.on_target_ms);
+        const uint32_t on_need = maxU(latched_on_ms_, rq.on_target_ms);
         next_action_ms_ = on_need >= kSatMax ? kForeverMs : on_need;
         return true;
     }

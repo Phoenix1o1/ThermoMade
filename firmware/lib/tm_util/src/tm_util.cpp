@@ -68,7 +68,20 @@ uint8_t weekdayMon0(uint32_t unix_s) {
     return static_cast<uint8_t>((unix_s / 86400u + 3u) % 7u);
 }
 
+namespace {
+bool bcdOk(uint8_t v) { return (v & 0x0F) <= 9 && (v >> 4) <= 9; }
+unsigned monthDays(int y, unsigned m) {
+    static const uint8_t kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    return m == 2 && leap ? 29u : kDays[m - 1];
+}
+}  // namespace
+
 bool ds3231Decode(const uint8_t reg[7], uint32_t* unix_s) {
+    // garbage from a dead/noisy chip: digits above 9 would decode to a "valid" wrong date
+    if (!bcdOk(reg[0] & 0x7F) || !bcdOk(reg[1] & 0x7F) || !bcdOk(reg[2] & 0x3F) || !bcdOk(reg[4] & 0x3F) ||
+        !bcdOk(reg[5] & 0x1F) || !bcdOk(reg[6]))
+        return false;
     const uint8_t sec = bcd2bin(reg[0] & 0x7F);
     const uint8_t min = bcd2bin(reg[1] & 0x7F);
     uint8_t hour;
@@ -81,7 +94,8 @@ bool ds3231Decode(const uint8_t reg[7], uint32_t* unix_s) {
     const uint8_t date = bcd2bin(reg[4] & 0x3F);
     const uint8_t month = bcd2bin(reg[5] & 0x1F);
     const int year = 2000 + bcd2bin(reg[6]) + ((reg[5] & 0x80) ? 100 : 0);
-    if (sec > 59 || min > 59 || hour > 23 || date < 1 || date > 31 || month < 1 || month > 12) return false;
+    if (sec > 59 || min > 59 || hour > 23 || date < 1 || month < 1 || month > 12 || date > monthDays(year, month))
+        return false;   // 31 February would silently become 3 March
     const uint32_t t = toUnix(year, month, date, hour, min, sec);
     if (unix_s) *unix_s = t;
     return true;

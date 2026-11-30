@@ -31,11 +31,14 @@ flowchart LR
 - **Learned CYD offset.** The CYD sensor sits in a box with a PSU and an ESP32, so it reads warm by
   a slowly varying amount:
   ```
-  if both valid and |dT_room/dt| < 0.5 °C/h:          # quasi-steady only
+  if both valid and |dT_room/dt| < 0.5 °C/h           # quasi-steady only
+     and (not ready or |T_room − (T_base − off_b)| ≤ DISAGREE_C):   # never while they disagree
       off_b += dt/(τ_off+dt) · ((T_base − T_room) − off_b)     τ_off = 6 h
   T_base_corr = T_base − off_b
   ```
-  `off_b` is persisted to NVS hourly. Watch it on the diagnostics screen. If it moves a lot with
+  The disagreement gate matters: a room sensor stuck at a warm value has slope 0 and would
+  otherwise drag `off_b` after it within hours, until "trust the colder sensor" stops protecting
+  an empty house. `off_b` is persisted to NVS hourly. Watch it on the diagnostics screen. If it moves a lot with
   the backlight on/off, the sensor chamber needs work.
 - **Fusion** (policy `FUSED`): `T = w_r·T_room + (1 − w_r)·T_base_corr`, `w_r = 0.7` default.
   Two sensors in different spots of the big room give a better room average and halve the
@@ -136,6 +139,8 @@ Rules:
    finish (UI shows "opens in 2:10"). The lockout also applies right after boot, because the
    valve's state before the reboot is unknown.
 3. **ON_MIN** applies to every automatic close. Only user OFF, faults and plant-off close earlier.
+   Both minimums are **latched at the transition**: lowering `on_min_s` / `off_min_s` while a
+   pulse or a pause is running never shortens it (raising them applies at once).
 4. `MAX_CYCLES_PER_HOUR` (default 8) is an extra wear guard: if reached, the next OFF is
    stretched.
 5. Every transition is logged with timestamp, reason, `u`, P, I, targets.

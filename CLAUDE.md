@@ -45,7 +45,8 @@ app (Phase 3).
 ## Hard rules (do not break in code)
 
 1. **OFF_MIN (default 300 s) is absolute.** Nothing may reopen the valve earlier: not boost, not
-   manual commands, not setpoint changes, not a reboot (boot starts in lockout).
+   manual commands, not setpoint changes, not a reboot (boot starts in lockout), not lowering
+   `off_min_s` (the FSM latches ON_MIN/OFF_MIN at each transition).
 2. **ON_MIN (default 180 s)** applies to every automatic close. Only user OFF, faults and
    plant-off may close earlier.
 3. **Only the valve FSM touches the relay pin** (GPIO 22). Relay energised = L→OPEN,

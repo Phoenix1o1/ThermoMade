@@ -81,8 +81,8 @@ bool sanitize(ControlParams& p) {
     ch |= clampField(p.offset_min_learn_s, 0.0, 24 * 3600.0);
     ch |= clampField(p.disagree_c, 0.3, 10.0);
     ch |= clampField<uint32_t>(p.disagree_s, 60, 7200);
-    ch |= clampField(p.limp_min, 0.0, 0.5);
-    ch |= clampField(p.limp_max, p.limp_min, 0.6);
+    ch |= clampField(p.limp_min, 0.0, 0.30);
+    ch |= clampField(p.limp_max, p.limp_min, 0.30);   // hard rule 4: blind heating never above 30 %
     ch |= clampField(p.limp_default, p.limp_min, p.limp_max);
     ch |= clampField(p.classic_hyst_c, 0.05, 2.0);
     ch |= clampField<uint32_t>(p.cont_warn_s, 600, 24 * 3600);
