@@ -1,5 +1,6 @@
 #include "cli.h"
 #include <Arduino.h>
+#include <cmath>
 #include <time.h>
 #include "base_config.h"
 #include "light.h"
@@ -31,7 +32,7 @@ bool parseDouble(const char* s, double* out) {
     if (!s) return false;
     char* end = nullptr;
     const double v = strtod(s, &end);
-    if (end == s || *end != 0 || !(v == v)) return false;
+    if (end == s || *end != 0 || !std::isfinite(v)) return false;
     *out = v;
     return true;
 }
@@ -157,7 +158,9 @@ uint8_t parseDays(const char* s) {
 
 void cmdSched(char* save) {
     const char* a = strtok_r(nullptr, " ", &save);
-    tmc::WeekSchedule w = shared::read().cfg.schedule;
+    const Snapshot snap = shared::read();
+    if (snap.seq == 0) { Serial.println("ERR not ready, try again"); return; }
+    tmc::WeekSchedule w = snap.cfg.schedule;
     if (!a) {
         printSchedule(w);
         return;
@@ -280,7 +283,7 @@ void execute(char* line) {
         args();
         long pct = 0;
         if (a1 && !strcmp(a1, "auto")) { post(ReqType::SetLimpLevel, 0, -1.0); Serial.println("OK automatic"); return; }
-        if (!parseLong(a1, &pct) || pct < 0 || pct > 60) { Serial.println("ERR usage: limp auto|<0..60 %>"); return; }
+        if (!parseLong(a1, &pct) || pct < 0 || pct > 30) { Serial.println("ERR usage: limp auto|<0..30 %>"); return; }
         post(ReqType::SetLimpLevel, 0, pct / 100.0);
         Serial.println("OK (only used while no temperature is valid; capped at limp_max; forgotten at reboot)");
         return;

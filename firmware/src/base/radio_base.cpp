@@ -136,16 +136,16 @@ uint8_t timeSrcWire() {
     }
 }
 
-void sendAck(const uint8_t* mac, uint8_t role) {
+void sendAck(const uint8_t* mac, uint8_t role, uint16_t seq) {
     const Snapshot s = shared::read();
     tmp::Ack a = {};
-    tmp::initHeader(a.h, tmp::kAck, g_net_id, 0);
+    tmp::initHeader(a.h, tmp::kAck, g_net_id, seq);   // echo: the node ignores ACKs of older reports
     a.unix_time = timekeeper::now();
     a.time_src = a.unix_time ? timeSrcWire() : static_cast<uint8_t>(tmp::kTimeNone);
     a.role = role;
     a.report_s = cfg::kReportS;
-    a.setpoint = tmp::toCenti(s.st.sp);
-    a.control_t = s.st.fusion.src != tmc::TempSource::None ? tmp::toCenti(s.st.fusion.t_c) : INT16_MIN;
+    a.setpoint = s.seq ? tmp::toCenti(s.st.sp) : INT16_MIN;
+    a.control_t = s.seq && s.st.fusion.src != tmc::TempSource::None ? tmp::toCenti(s.st.fusion.t_c) : INT16_MIN;
     a.valve = s.st.valve_open ? 1 : (s.st.lockout_s > 0 ? 2 : 0);
     a.next_s = s.st.next_action_s > 0xFFFE ? 0xFFFF : static_cast<uint16_t>(s.st.next_action_s);
     a.mode = static_cast<uint8_t>(s.mode);
@@ -188,7 +188,7 @@ void handle(const RxItem& it) {
     n.rssi = it.rssi;
     portEXIT_CRITICAL(&g_mux);
     ensurePeer(it.mac);
-    sendAck(it.mac, n.role);
+    sendAck(it.mac, n.role, u.tel.h.seq);
     if (dup) return;                                // retransmission: ACK again, don't count twice
 
     if ((u.tel.status & tmp::kStRtcValid) && tmu::plausibleUnix(u.tel.rtc_time))

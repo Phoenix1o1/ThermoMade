@@ -105,12 +105,34 @@ inline double getParam(const tmc::ControlParams& p, int i) {
 inline void setParam(tmc::ControlParams& p, int i, double v) {
     uint8_t* base = reinterpret_cast<uint8_t*>(&p) + kParams[i].offset;
     if (!(v == v)) return;
+    // saturate first: casting an out-of-range double to an unsigned type is undefined (it wrapped:
+    // 65600 -> 64 for a uint16 would then pass sanitize())
+    auto sat = [v](double hi) { return v < 0.0 ? 0.0 : (v > hi ? hi : v); };
     switch (kParams[i].type) {
-        case PType::U8: case PType::Enum: *reinterpret_cast<uint8_t*>(base) = static_cast<uint8_t>(v < 0 ? 0 : v); break;
-        case PType::U16: *reinterpret_cast<uint16_t*>(base) = static_cast<uint16_t>(v < 0 ? 0 : v); break;
-        case PType::U32: *reinterpret_cast<uint32_t*>(base) = static_cast<uint32_t>(v < 0 ? 0 : v); break;
-        case PType::F64: *reinterpret_cast<double*>(base) = v; break;
+        case PType::U8: case PType::Enum: *reinterpret_cast<uint8_t*>(base) = static_cast<uint8_t>(sat(255.0)); break;
+        case PType::U16: *reinterpret_cast<uint16_t*>(base) = static_cast<uint16_t>(sat(65535.0)); break;
+        case PType::U32: *reinterpret_cast<uint32_t*>(base) = static_cast<uint32_t>(sat(4294967295.0)); break;
+        case PType::F64: if (v > -1e9 && v < 1e9) *reinterpret_cast<double*>(base) = v; break;
         case PType::Bool: *reinterpret_cast<bool*>(base) = v != 0.0; break;
     }
     // sanitize() is applied by Controller::setParams afterwards
+}
+
+// Heating profile = the three recovery_* parameters set together (ui_menu, web, main).
+// 0 ECO (pulses only), 1 BALANCED, 2 PERFORMANCE; -1 = mixed (set one by one on AVANZATE).
+constexpr uint8_t kProfileRecovery[3] = {0, 2, 1};   // tmc::Recovery value per profile
+
+inline int profileOf(const tmc::ControlParams& p) {
+    if (p.recovery_schedule != p.recovery_user || p.recovery_user != p.recovery_arrival) return -1;
+    for (int k = 0; k < 3; ++k)
+        if (static_cast<uint8_t>(p.recovery_schedule) == kProfileRecovery[k]) return k;
+    return -1;
+}
+
+inline void applyProfile(tmc::ControlParams& p, int k) {
+    if (k < 0 || k > 2) return;
+    const auto r = static_cast<decltype(p.recovery_schedule)>(kProfileRecovery[k]);
+    p.recovery_schedule = r;
+    p.recovery_user = r;
+    p.recovery_arrival = r;
 }

@@ -9,6 +9,7 @@
 #include "param_table.h"
 #include "radio_base.h"
 #include "tm_deadline.h"
+#include "tm_util.h"
 
 namespace {
 
@@ -334,19 +335,14 @@ void buildTime(const Snapshot& s, Row* r) {
 
 // Heating profile = the three recovery_* parameters set together.
 // 0 ECO (Efficient), 1 BALANCED, 2 PERFORMANCE (Fast), -1 mixed (set by hand on AVANZATE).
-constexpr int kProfRecovery[3] = {0, 2, 1};   // tmc::Recovery value per profile
 int g_prof_pending = -1;
 tmu::Deadline g_prof_until;
 int profileOf(const Snapshot& s) {
     if (active(g_prof_until)) return g_prof_pending;
-    const tmc::ControlParams& p = s.cfg.params;
-    if (p.recovery_schedule != p.recovery_user || p.recovery_user != p.recovery_arrival) return -1;
-    for (int k = 0; k < 3; ++k)
-        if (static_cast<int>(p.recovery_schedule) == kProfRecovery[k]) return k;
-    return -1;
+    return ::profileOf(s.cfg.params);
 }
 void setProfile(int k) {
-    for (const char* n : {"recovery_schedule", "recovery_user", "recovery_arrival"}) post(ReqType::SetParam, pidx(n), kProfRecovery[k]);
+    post(ReqType::SetProfile, k);
     g_prof_pending = k;
     g_prof_until.arm(millis(), 2500);
 }
@@ -523,9 +519,11 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
                 lt.tm_min = g_te.m;
                 lt.tm_isdst = -1;   // Europe/Rome rules decide CET / CEST
                 const time_t t = mktime(&lt);
-                if (t > 0) {
+                if (t > 0 && tmu::plausibleUnix(static_cast<uint32_t>(t))) {
                     post(ReqType::SetTime, 0, 0.0, static_cast<uint32_t>(t));
                     note("Ora impostata!");
+                } else {
+                    note("Data non valida");
                 }
             }
             break;

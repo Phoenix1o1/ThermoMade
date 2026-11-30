@@ -4,6 +4,8 @@
 #include <esp_system.h>
 #include <sys/time.h>
 #include <time.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 #include "base_config.h"
 #include "tm_util.h"
 
@@ -13,7 +15,9 @@ RTC_NOINIT_ATTR uint32_t g_rtc_magic;
 RTC_NOINIT_ATTR uint8_t g_rtc_src;
 RTC_NOINIT_ATTR uint32_t g_rtc_set_unix;
 
-portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
+// offer() runs from the radio task (node RTC) and the control task (phone / manual): the decision
+// and settimeofday() must be one step, or a node time can land right after the phone's and win.
+SemaphoreHandle_t g_offer_mtx = nullptr;
 volatile bool g_valid = false;
 volatile TimeSrc g_src = TimeSrc::None;
 volatile uint32_t g_set_unix = 0;     // when the current source last set the clock
@@ -22,6 +26,7 @@ volatile uint32_t g_set_unix = 0;     // when the current source last set the cl
 namespace timekeeper {
 
 void begin() {
+    g_offer_mtx = xSemaphoreCreateMutex();
     setenv("TZ", cfg::kTz, 1);
     tzset();
     const esp_reset_reason_t rr = esp_reset_reason();
@@ -38,16 +43,23 @@ void begin() {
     }
 }
 
+bool offerLocked(TimeSrc src, uint32_t unix_utc);
+
 bool offer(TimeSrc src, uint32_t unix_utc) {
-    if (!tmu::plausibleUnix(unix_utc) || src == TimeSrc::None) return false;
+    if (!tmu::plausibleUnix(unix_utc) || src == TimeSrc::None || !g_offer_mtx) return false;
+    if (xSemaphoreTake(g_offer_mtx, pdMS_TO_TICKS(200)) != pdTRUE) return false;
+    const bool r = offerLocked(src, unix_utc);
+    xSemaphoreGive(g_offer_mtx);
+    return r;
+}
+
+bool offerLocked(TimeSrc src, uint32_t unix_utc) {
     const uint32_t cur = static_cast<uint32_t>(time(nullptr));
     bool apply = false;
-    portENTER_CRITICAL(&g_mux);
     if (!g_valid) apply = true;
     else if (src > g_src) apply = true;
     else if (src == g_src) apply = (unix_utc > cur + 2) || (unix_utc + 2 < cur);
     else apply = cur > g_set_unix + 86400u;   // worse source only if the better one is > 24 h old
-    portEXIT_CRITICAL(&g_mux);
     if (!apply) return false;
     if (src < TimeSrc::Manual && g_valid) {
         const int64_t diff = static_cast<int64_t>(unix_utc) - cur;
@@ -55,11 +67,9 @@ bool offer(TimeSrc src, uint32_t unix_utc) {
     }
     timeval tv = {static_cast<time_t>(unix_utc), 0};
     settimeofday(&tv, nullptr);
-    portENTER_CRITICAL(&g_mux);
-    g_valid = true;
     g_src = src;
     g_set_unix = unix_utc;
-    portEXIT_CRITICAL(&g_mux);
+    g_valid = true;
     g_rtc_magic = kRtcMagic;
     g_rtc_src = static_cast<uint8_t>(src);
     g_rtc_set_unix = unix_utc;

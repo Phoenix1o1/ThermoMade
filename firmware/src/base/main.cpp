@@ -138,6 +138,16 @@ void handleRequest(const Request& r, uint32_t now) {
                 Serial.printf("[cfg] %s = %.4g\n", kParams[r.i].name, getParam(g_cfg.params, r.i));
             }
             break;
+        case ReqType::SetProfile:
+            if (r.i >= 0 && r.i <= 2) {
+                tmc::ControlParams p = g_ctl.params();
+                applyProfile(p, r.i);
+                g_ctl.setParams(p);
+                g_cfg.params = g_ctl.params();
+                markDirty(now);
+                Serial.printf("[cfg] heating profile %ld\n", static_cast<long>(r.i));
+            }
+            break;
         case ReqType::SaveNow: saveAll(); break;
         case ReqType::ResetLearning:
             g_ctl.resetLearning((r.i & 1) != 0, (r.i & 2) != 0);

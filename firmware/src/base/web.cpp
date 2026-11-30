@@ -43,8 +43,10 @@ bool post(ReqType t, int32_t i = 0, double d = 0.0, uint32_t u = 0) {
     r.i = i;
     r.d = d;
     r.u = u;
-    return shared::postRequest(r);
+    return shared::postRequest(r, 0);   // async_tcp task: never wait for the queue
 }
+
+int16_t sat16(double x, double lo, double hi) { return static_cast<int16_t>(x < lo ? lo : (x > hi ? hi : x)); }
 
 // JSON number, or null for NaN/inf (printf would write "nan", which is not JSON)
 void jnum(AsyncResponseStream* o, const char* key, double v, int dec, bool valid = true) {
@@ -98,11 +100,7 @@ void handleStatus(AsyncWebServerRequest* rq) {
     o->printf("\"sched_day\":%d,\"sched_night\":%d,\"scr_timeout\":%u,\"scr_max\":%u,\"scr_min\":%u,\"scr_auto\":%u,",
               day, night, s.cfg.screen_timeout_s, s.cfg.brightness, s.cfg.brightness_min, s.cfg.auto_brightness);
     {   // heating profile: 0 eco, 1 balanced, 2 performance, -1 mixed
-        const tmc::ControlParams& p = s.cfg.params;
-        int prof = -1;
-        if (p.recovery_schedule == p.recovery_user && p.recovery_user == p.recovery_arrival)
-            prof = p.recovery_schedule == tmc::Recovery::Efficient ? 0 : (p.recovery_schedule == tmc::Recovery::Balanced ? 1 : 2);
-        o->printf("\"profile\":%d,", prof);
+        o->printf("\"profile\":%d,", profileOf(s.cfg.params));
     }
     o->printf("\"pairing\":%s,", s.pairing_open ? "true" : "false");
     o->printf("\"fw\":\"%d.%d\",\"uptime_s\":%lu,\"reset\":\"%s\"}", TM_FW_MAJOR, TM_FW_MINOR,
@@ -176,13 +174,9 @@ void handleCmd(AsyncWebServerRequest* rq) {
     else if (!strcmp(c, "boost") && hv && v >= 1 && v <= 240) ok = post(ReqType::StartBoost, static_cast<int32_t>(v));
     else if (!strcmp(c, "stop")) ok = post(ReqType::StopBoost);
     else if (!strcmp(c, "arrive")) ok = post(ReqType::Arrive);
-    else if (!strcmp(c, "limp") && hv && v <= 1) ok = post(ReqType::SetLimpLevel, 0, v);   // v < 0: automatic
-    else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2) {   // sets the three recovery_* parameters together
-        static const int kRec[3] = {0, 2, 1};
-        ok = true;
-        for (const char* n : {"recovery_schedule", "recovery_user", "recovery_arrival"})
-            ok = post(ReqType::SetParam, findParam(n), kRec[static_cast<int>(v)]) && ok;
-    }
+    else if (!strcmp(c, "limp") && hv && v <= 0.30 + 1e-9) ok = post(ReqType::SetLimpLevel, 0, v);   // v < 0: automatic
+    else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2)   // the three recovery_* parameters together
+        ok = post(ReqType::SetProfile, static_cast<int32_t>(v));
     else if (!strcmp(c, "save")) ok = post(ReqType::SaveNow);
     else if (!strcmp(c, "pair")) { radio_base::openPairing(); ok = true; }   // 60 s window, like the touch screen
     else if (!strcmp(c, "time") && hv && v > 0 && v < 4294967295.0 && tmu::plausibleUnix(static_cast<uint32_t>(v)))
@@ -204,11 +198,11 @@ void handleCmd(AsyncWebServerRequest* rq) {
         Request r;
         r.type = ReqType::SetScreen;
         double x = 0;
-        r.i = hv ? static_cast<int32_t>(v) : 0;
-        r.v[0] = num(arg(rq, "v2"), &x) ? static_cast<int16_t>(x) : -1;
-        r.v[1] = num(arg(rq, "v3"), &x) ? static_cast<int16_t>(x) : -1;
+        r.i = hv ? sat16(v, 0, 255) : 0;
+        r.v[0] = num(arg(rq, "v2"), &x) ? sat16(x, 0, 255) : -1;
+        r.v[1] = num(arg(rq, "v3"), &x) ? sat16(x, 0, 255) : -1;
         r.v[2] = num(arg(rq, "v4"), &x) ? static_cast<int16_t>(x != 0) : -1;
-        ok = shared::postRequest(r);
+        ok = shared::postRequest(r, 0);
     }
     reply(rq, ok, ok ? "queued" : "bad command or value");
 }
@@ -229,7 +223,7 @@ void begin() {
     g_srv.on(
         "/api/update", HTTP_POST,
         [](AsyncWebServerRequest* rq) {
-            const bool ok = g_ota_ok && !Update.hasError();
+            const bool ok = g_ota_ok && Update.isFinished() && !Update.hasError();
             reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
             if (ok) post(ReqType::Reboot);
             g_ota_ok = false;

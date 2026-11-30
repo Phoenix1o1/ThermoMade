@@ -19,7 +19,7 @@ bool g_pairing = false;
 
 namespace shared {
 void init() {}
-bool postRequest(const Request& r) { g_requests.push_back(r); return true; }
+bool postRequest(const Request& r, uint32_t) { g_requests.push_back(r); return true; }
 bool postRoomSample(const RoomSample&) { return true; }
 QueueHandle_t requestQueue() { return nullptr; }
 QueueHandle_t sampleQueue() { return nullptr; }
