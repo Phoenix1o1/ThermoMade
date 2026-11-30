@@ -10,10 +10,11 @@ void tearDown() {}
 
 static void test_sizes() {
     TEST_ASSERT_EQUAL(8, sizeof(Header));
-    TEST_ASSERT_EQUAL(21, kTelemetryFixed);
-    TEST_ASSERT_EQUAL(21 + 16 * 4, sizeof(Telemetry));
-    TEST_ASSERT_TRUE(sizeof(Ack) <= 250);
-    TEST_ASSERT_EQUAL(29, telemetryLength(2));
+    TEST_ASSERT_EQUAL(25, kTelemetryFixed);
+    TEST_ASSERT_EQUAL(25 + 16 * 4, sizeof(Telemetry));
+    TEST_ASSERT_TRUE(sizeof(Ack) + kTagLen <= 250);
+    TEST_ASSERT_TRUE(sizeof(Telemetry) + kTagLen <= 250);
+    TEST_ASSERT_EQUAL(33, telemetryLength(2));
 }
 
 static void test_telemetry_roundtrip() {
@@ -51,8 +52,10 @@ static void test_validate_rejects() {
     wire[0] ^= 0xFF;
     TEST_ASSERT_EQUAL(0, validate(wire, int(len), 42));          // bad magic
     wire[0] ^= 0xFF;
-    wire[2] = 2;
-    TEST_ASSERT_EQUAL(0, validate(wire, int(len), 42));          // future major version
+    wire[2] = kVersion + 1;
+    TEST_ASSERT_EQUAL(0, validate(wire, int(len), 42));          // other major version
+    wire[2] = 1;
+    TEST_ASSERT_EQUAL(0, validate(wire, int(len), 42));          // v1 (unauthenticated) frames
     wire[2] = kVersion;
     wire[offsetof(Telemetry, count)] = 17;
     TEST_ASSERT_EQUAL(0, validate(wire, 250, 42));               // count too large
@@ -98,6 +101,57 @@ static void test_centi_saturation() {
     TEST_ASSERT_EQUAL_INT16(-1255, toCenti(-12.546));
 }
 
+// SipHash-2-4 reference vector (paper, appendix A): key 00..0f, message 00..0e.
+static void test_siphash_vector() {
+    Key k;
+    for (int i = 0; i < 16; ++i) k.b[i] = static_cast<uint8_t>(i);
+    uint8_t m[15];
+    for (int i = 0; i < 15; ++i) m[i] = static_cast<uint8_t>(i);
+    TEST_ASSERT_TRUE(sipHash24(k, m, 15) == 0xa129ca6149be45e5ULL);
+    TEST_ASSERT_TRUE(sipHash24(k, m, 0) == 0x726fdb47dd0e0e31ULL);   // empty message
+    // passphrase -> key: deterministic, and different passphrases give different keys
+    const Key a = keyFromPassphrase("una frase segreta"), b = keyFromPassphrase("una frase segreta");
+    const Key c = keyFromPassphrase("una frase segretA");
+    TEST_ASSERT_EQUAL_MEMORY(a.b, b.b, 16);
+    TEST_ASSERT_TRUE(std::memcmp(a.b, c.b, 16) != 0);
+}
+
+static void test_seal_unseal() {
+    const Key k = keyFromPassphrase("test key");
+    const uint8_t node[6] = {1, 2, 3, 4, 5, 6}, other[6] = {1, 2, 3, 4, 5, 7};
+    Telemetry t{};
+    initHeader(t.h, kTelemetry, 42, 7);
+    t.boot = 3;
+    addReading(t, kAirT, 0, 2000);
+    uint8_t wire[250];
+    const size_t body = telemetryLength(t.count);
+    std::memcpy(wire, &t, body);
+    const size_t len = seal(wire, body, sizeof wire, node, k);
+    TEST_ASSERT_EQUAL(body + kTagLen, len);
+    Telemetry r{};
+    TEST_ASSERT_EQUAL(kTelemetry, unseal(wire, int(len), node, k, 42, &r, sizeof r));
+    TEST_ASSERT_EQUAL_UINT32(3, r.boot);
+    TEST_ASSERT_EQUAL(0, unseal(wire, int(len), other, k, 42));                          // other sender
+    TEST_ASSERT_EQUAL(0, unseal(wire, int(len), node, keyFromPassphrase("wrong"), 42));  // other key
+    TEST_ASSERT_EQUAL(0, unseal(wire, int(body), node, k, 42));                          // no tag
+    for (size_t i = 0; i < len; ++i) {                                                   // any bit flipped
+        wire[i] ^= 0x10;
+        TEST_ASSERT_EQUAL(0, unseal(wire, int(len), node, k, 42));
+        wire[i] ^= 0x10;
+    }
+    TEST_ASSERT_EQUAL(kTelemetry, unseal(wire, int(len), node, k, 42));
+    TEST_ASSERT_EQUAL(0u, seal(wire, 245, sizeof wire, node, k));                        // no room for the tag
+}
+
+static void test_freshness() {
+    TEST_ASSERT_TRUE(isNewer(1, 5, 1, 4));
+    TEST_ASSERT_FALSE(isNewer(1, 4, 1, 4));        // same frame again (duplicate)
+    TEST_ASSERT_FALSE(isNewer(1, 3, 1, 4));        // older: replay
+    TEST_ASSERT_TRUE(isNewer(2, 1, 1, 60000));     // node rebooted
+    TEST_ASSERT_FALSE(isNewer(1, 60001, 2, 1));    // frame from before the reboot
+    TEST_ASSERT_TRUE(isNewer(1, 2, 1, 65530));     // seq wrapped
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_sizes);
@@ -106,5 +160,8 @@ int main(int, char**) {
     RUN_TEST(test_unknown_kind_skipped_and_longer_frame_ok);
     RUN_TEST(test_hello_any_net_and_ack);
     RUN_TEST(test_centi_saturation);
+    RUN_TEST(test_siphash_vector);
+    RUN_TEST(test_seal_unseal);
+    RUN_TEST(test_freshness);
     return UNITY_END();
 }

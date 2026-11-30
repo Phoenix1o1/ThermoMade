@@ -1,4 +1,6 @@
-// TermoMade room node — ESP-NOW client: pairing, telemetry with retries, channel re-scan.
+// TermoMade room node — ESP-NOW client: pairing, telemetry with retries, finding the base again.
+// Protocol v2: every frame is signed with TM_NET_KEY (tm_netkey.h); the boot counter (persisted,
+// +1 at every start, never cleared by "forget") makes old frames useless to replay.
 #pragma once
 #include <Arduino.h>
 #include "tm_protocol.h"
@@ -27,14 +29,14 @@ public:
     // Unpaired: one HELLO sweep over channels 1..13. Returns true when a base answered.
     bool helloSweep(uint8_t node_type);
 
-    // Paired: send a frame with MAC-level retries. Returns true if the base acknowledged it.
+    // Paired: sign and send a frame with MAC-level retries. Returns true if the base's radio acknowledged it.
     bool sendToBase(const uint8_t* data, size_t len);
-    // Paired but lost: try every channel until the base acknowledges a frame on one.
 
     // Next received frame (from the Wi-Fi task queue), validated against our network id.
     bool receive(RxFrame& f, uint32_t wait_ms);
 
     uint16_t nextSeq() { return ++seq_; }
+    uint32_t boot() const { return boot_; }
     void setReportS(uint8_t s);
     void setRole(uint8_t r);
 
@@ -46,4 +48,6 @@ private:
 
     Pairing pair_;
     uint16_t seq_ = 0;
+    uint32_t boot_ = 0;
+    uint8_t my_mac_[6] = {};
 };

@@ -23,6 +23,7 @@
 #include "relay.h"
 #include "settings.h"
 #include "shared.h"
+#include "tm_netkey.h"
 #include "temp_local.h"
 #include "timekeeper.h"
 #include "tm_protocol.h"
@@ -343,6 +344,9 @@ void setup() {
 #endif
 #ifdef TM_AP_PASS_IS_DEFAULT
     Serial.println("[wifi] WARNING: default AP password - create include/secrets.h (see secrets.h.example)");
+#endif
+#ifdef TM_NET_KEY_IS_DEFAULT
+    Serial.println("[radio] WARNING: default radio key - set TM_NET_KEY in include/secrets.h (base AND sensors)");
 #endif
     radio_base::begin(g_cfg.net_id, g_cfg.ap_channel, ssid, TM_AP_PASS);
     web::begin();

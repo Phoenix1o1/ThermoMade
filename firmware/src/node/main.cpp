@@ -12,6 +12,7 @@
 #include "node_config.h"
 #include "radio.h"
 #include "sensors.h"
+#include "tm_netkey.h"
 #include "tm_protocol.h"
 #include "tm_util.h"
 
@@ -81,9 +82,10 @@ void handleFrame(const RxFrame& f) {
     const Pairing& p = g_radio.pairing();
     if (!p.paired || memcmp(f.mac, p.base_mac, 6) != 0) return;   // only our base
     union { tmp::Ack ack; tmp::Cmd cmd; } u;
-    const uint8_t type = tmp::validate(f.data, f.len, p.net_id, &u, sizeof u);
+    const uint8_t type = tmp::unseal(f.data, f.len, f.mac, netKey(), p.net_id, &u, sizeof u);
     if (type == tmp::kAck) {
-        if (u.ack.h.seq != 0 && u.ack.h.seq != g_tel_seq) return;   // late ACK of an older report
+        // only the answer to our last report (older ACKs, or recorded ones, are ignored)
+        if (u.ack.echo_boot != g_radio.boot() || u.ack.h.seq != g_tel_seq) return;
         ++g_acked;
         ledPulse(30);
         g_ack = u.ack;
@@ -103,6 +105,8 @@ void handleFrame(const RxFrame& f) {
             }
         }
     } else if (type == tmp::kCmd) {
+        if (u.cmd.echo_boot != g_radio.boot() || u.cmd.echo_seq != g_tel_seq) return;   // not fresh
+        Serial.printf("[cmd] %u from the base\n", u.cmd.cmd);
         switch (u.cmd.cmd) {
             case tmp::kCmdIdentify: g_identify.arm(millis(), 10000); break;
             case tmp::kCmdReboot: Serial.println("[cmd] reboot"); delay(50); ESP.restart(); break;
@@ -131,6 +135,7 @@ void report() {
     t.fw_major = TM_FW_MAJOR;
     t.fw_minor = TM_FW_MINOR;
     t.uptime_min = static_cast<uint16_t>(millis() / 60000u);
+    t.boot = g_radio.boot();
     if (g_last.ok) {
         tmp::addReading(t, tmp::kAirT, 0, tmp::toCenti(g_last.t_c));
         if (g_last.rh >= 0.0) tmp::addReading(t, tmp::kRelHum, 0, tmp::toCenti(g_last.rh));

@@ -9,6 +9,7 @@
 #include "base_config.h"
 #include "shared.h"
 #include "timekeeper.h"
+#include "tm_netkey.h"
 #include "tm_protocol.h"
 #include "tm_util.h"
 
@@ -24,9 +25,11 @@ struct NodeEntry {
     bool used = false;
     uint8_t mac[6] = {};
     uint8_t role = tmp::kRoleNone;
+    uint32_t last_boot = 0;      // newest boot counter seen (persisted in "boots": replay guard)
     // runtime only
-    bool seq_valid = false;
+    bool seq_valid = false;      // last_seq known (false after a base restart)
     uint16_t last_seq = 0;
+    uint8_t pending_cmd = 0;     // tmp::CmdCode to send after the next ACK, 0 = none
     uint32_t last_rx_ms = 0;
     bool heard = false;
     int8_t rssi = 0;
@@ -45,6 +48,7 @@ uint8_t g_channel = 1;
 uint8_t g_ap_mac[6] = {};
 volatile uint32_t g_pair_until_ms = 0;
 volatile bool g_pair_open = false;
+std::atomic<bool> g_forget_req{false};          // forgetAll() from another task: done by the radio task
 std::atomic<uint32_t> g_tx_fail{0};
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
@@ -91,6 +95,15 @@ void saveNodes() {
     pr.end();
 }
 
+void saveBoots() {
+    uint32_t b[cfg::kMaxNodes] = {};
+    for (int i = 0; i < cfg::kMaxNodes; ++i) b[i] = g_nodes[i].used ? g_nodes[i].last_boot : 0;
+    Preferences pr;
+    pr.begin("tmnodes", false);
+    pr.putBytes("boots", b, sizeof b);
+    pr.end();
+}
+
 void loadNodes() {
     StoredNodes s = {};
     Preferences pr;
@@ -103,6 +116,11 @@ void loadNodes() {
         memcpy(g_nodes[i].mac, s.n[i].mac, 6);
         g_nodes[i].role = s.n[i].role;
     }
+    uint32_t b[cfg::kMaxNodes] = {};
+    pr.begin("tmnodes", true);
+    if (pr.getBytes("boots", b, sizeof b) == sizeof b)
+        for (int i = 0; i < cfg::kMaxNodes; ++i) g_nodes[i].last_boot = b[i];
+    pr.end();
 }
 
 int findNode(const uint8_t* mac) {
@@ -128,6 +146,12 @@ int addNode(const uint8_t* mac) {
     return -1;
 }
 
+// Sign and send one frame (body of `body_len` bytes in a buffer of `cap`).
+void sendSealed(const uint8_t* mac, void* frame, size_t body_len, size_t cap) {
+    const size_t n = tmp::seal(static_cast<uint8_t*>(frame), body_len, cap, g_ap_mac, netKey());
+    if (n) esp_now_send(mac, static_cast<const uint8_t*>(frame), n);
+}
+
 uint8_t timeSrcWire() {
     switch (timekeeper::source()) {
         case TimeSrc::Manual: return tmp::kTimePhone;
@@ -136,10 +160,12 @@ uint8_t timeSrcWire() {
     }
 }
 
-void sendAck(const uint8_t* mac, uint8_t role, uint16_t seq) {
+void sendAck(const uint8_t* mac, uint8_t role, uint32_t boot, uint16_t seq) {
     const Snapshot s = shared::read();
-    tmp::Ack a = {};
-    tmp::initHeader(a.h, tmp::kAck, g_net_id, seq);   // echo: the node ignores ACKs of older reports
+    struct { tmp::Ack a; uint8_t tag[tmp::kTagLen]; } f = {};
+    tmp::Ack& a = f.a;
+    tmp::initHeader(a.h, tmp::kAck, g_net_id, seq);   // echo: the node only takes the ACK of its last report
+    a.echo_boot = boot;
     a.unix_time = timekeeper::now();
     a.time_src = a.unix_time ? timeSrcWire() : static_cast<uint8_t>(tmp::kTimeNone);
     a.role = role;
@@ -150,12 +176,31 @@ void sendAck(const uint8_t* mac, uint8_t role, uint16_t seq) {
     a.next_s = s.st.next_action_s > 0xFFFE ? 0xFFFF : static_cast<uint16_t>(s.st.next_action_s);
     a.mode = static_cast<uint8_t>(s.mode);
     a.alarms = static_cast<uint8_t>(s.st.alarms & 0xFF);
-    esp_now_send(mac, reinterpret_cast<const uint8_t*>(&a), sizeof a);
+    sendSealed(mac, &f, sizeof a, sizeof f);
+}
+
+void sendCmd(const uint8_t* mac, uint8_t cmd, uint32_t boot, uint16_t seq) {
+    struct { tmp::Cmd c; uint8_t tag[tmp::kTagLen]; } f = {};
+    tmp::initHeader(f.c.h, tmp::kCmd, g_net_id, seq);
+    f.c.echo_boot = boot;
+    f.c.echo_seq = seq;
+    f.c.cmd = cmd;
+    sendSealed(mac, &f, sizeof f.c, sizeof f);
+}
+
+void removeNode(int idx) {
+    esp_now_del_peer(g_nodes[idx].mac);
+    portENTER_CRITICAL(&g_mux);
+    g_nodes[idx] = NodeEntry{};
+    portEXIT_CRITICAL(&g_mux);
+    saveNodes();
+    saveBoots();
 }
 
 void handle(const RxItem& it) {
     union { tmp::Hello hello; tmp::Telemetry tel; } u;
-    const uint8_t type = tmp::validate(it.data, it.len, 0, &u, sizeof u);
+    // only frames signed with our key (protocol v2): a node built with another TM_NET_KEY is ignored
+    const uint8_t type = tmp::unseal(it.data, it.len, it.mac, netKey(), 0, &u, sizeof u);
     if (type == tmp::kHello) {
         int idx = findNode(it.mac);
         if (idx < 0) {
@@ -166,12 +211,13 @@ void handle(const RxItem& it) {
                           it.mac[2], it.mac[3], it.mac[4], it.mac[5], g_nodes[idx].role);
         }
         ensurePeer(it.mac);
-        tmp::HelloAck a = {};
-        tmp::initHeader(a.h, tmp::kHelloAck, g_net_id, 0);
-        memcpy(a.base_mac, g_ap_mac, 6);
-        a.channel = g_channel;
-        a.role = g_nodes[idx].role;
-        esp_now_send(it.mac, reinterpret_cast<const uint8_t*>(&a), sizeof a);
+        struct { tmp::HelloAck a; uint8_t tag[tmp::kTagLen]; } f = {};
+        tmp::initHeader(f.a.h, tmp::kHelloAck, g_net_id, 0);
+        memcpy(f.a.base_mac, g_ap_mac, 6);
+        f.a.channel = g_channel;
+        f.a.role = g_nodes[idx].role;
+        f.a.nonce = u.hello.nonce;   // the node only takes the answer to its own HELLO
+        sendSealed(it.mac, &f, sizeof f.a, sizeof f);
         return;
     }
     if (type != tmp::kTelemetry || u.tel.h.net_id != g_net_id) return;
@@ -179,17 +225,41 @@ void handle(const RxItem& it) {
     if (idx < 0) return;                            // not one of ours
     NodeEntry& n = g_nodes[idx];
     const uint32_t now = millis();
-    const bool dup = n.seq_valid && u.tel.h.seq == n.last_seq && now - n.last_rx_ms < 5000;
+    const uint32_t boot = u.tel.boot;
+    const uint16_t seq = u.tel.h.seq;
+    // Freshness (replay guard): newer (boot, seq) than the last one, or the same frame again (a
+    // retransmission: ACK again, don't count twice). After a base restart the seq is unknown, so
+    // any seq of the stored boot (or a newer boot) is accepted once.
+    const bool dup = n.seq_valid && boot == n.last_boot && seq == n.last_seq;
+    const bool fresh = n.seq_valid ? tmp::isNewer(boot, seq, n.last_boot, n.last_seq) : boot >= n.last_boot;
+    if (!dup && !fresh) {
+        Serial.printf("[radio] old frame ignored (boot %lu seq %u, last %lu/%u)\n", static_cast<unsigned long>(boot),
+                      seq, static_cast<unsigned long>(n.last_boot), n.last_seq);
+        return;
+    }
+    const bool new_boot = boot != n.last_boot;
     portENTER_CRITICAL(&g_mux);
     n.seq_valid = true;
-    n.last_seq = u.tel.h.seq;
+    n.last_boot = boot;
+    n.last_seq = seq;
     n.last_rx_ms = now;
     n.heard = true;
     n.rssi = it.rssi;
+    const uint8_t cmd = n.pending_cmd;
+    n.pending_cmd = 0;
     portEXIT_CRITICAL(&g_mux);
+    if (new_boot) saveBoots();                      // once per node restart
     ensurePeer(it.mac);
-    sendAck(it.mac, n.role, u.tel.h.seq);
-    if (dup) return;                                // retransmission: ACK again, don't count twice
+    sendAck(it.mac, n.role, boot, seq);
+    if (cmd) {
+        sendCmd(it.mac, cmd, boot, seq);
+        Serial.printf("[radio] command %u sent to the node\n", cmd);
+        if (cmd == tmp::kCmdForget) {               // the node forgets the base: the base forgets it too
+            removeNode(idx);
+            return;
+        }
+    }
+    if (dup) return;
 
     if ((u.tel.status & tmp::kStRtcValid) && tmu::plausibleUnix(u.tel.rtc_time))
         timekeeper::offer(TimeSrc::NodeRtc, u.tel.rtc_time);
@@ -209,6 +279,11 @@ void radioTask(void*) {
     RxItem it;
     for (;;) {
         if (xQueueReceive(g_rxq, &it, pdMS_TO_TICKS(500)) == pdTRUE) handle(it);
+        if (g_forget_req.exchange(false)) {          // asked by the UI / CLI task
+            for (int i = 0; i < cfg::kMaxNodes; ++i)
+                if (g_nodes[i].used) removeNode(i);
+            Serial.println("[radio] all nodes forgotten");
+        }
         if (g_pair_open && static_cast<int32_t>(millis() - g_pair_until_ms) >= 0) {
             g_pair_open = false;
             Serial.println("[radio] pairing window closed");
@@ -252,13 +327,25 @@ void openPairing() {
 
 bool pairingOpen() { return g_pair_open; }
 
-void forgetAll() {
-    for (auto& n : g_nodes)
-        if (n.used) esp_now_del_peer(n.mac);   // outside the critical section (may block)
+void forgetAll() { g_forget_req = true; }   // the radio task owns the node list
+
+bool sendCommand(uint8_t cmd) {
+    if (cmd < tmp::kCmdIdentify || cmd > tmp::kCmdForget) return false;
+    bool any = false;
     portENTER_CRITICAL(&g_mux);
-    for (auto& n : g_nodes) n = NodeEntry{};
+    for (auto& n : g_nodes)
+        if (n.used && n.role == tmp::kRoleRoom) {
+            n.pending_cmd = cmd;
+            any = true;
+        }
     portEXIT_CRITICAL(&g_mux);
-    saveNodes();
+    return any;
+}
+
+bool commandPending() {
+    for (auto& n : g_nodes)
+        if (n.used && n.pending_cmd) return true;
+    return false;
 }
 
 static const NodeEntry* roomNode() {
