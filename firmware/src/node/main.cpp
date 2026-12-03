@@ -31,6 +31,15 @@ tmu::Deadline g_identify;
 uint32_t g_boot_pressed_ms = 0;
 uint32_t g_reports = 0, g_acked = 0;
 ClimateReading g_last;
+uint32_t g_last_read_ms = 0;
+bool g_have_read = false;
+
+// Read the climate sensor (every report, and every 30 s while unpaired so the OLED shows it).
+void measure() {
+    g_last = g_sensor.read();
+    g_last_read_ms = millis();
+    g_have_read = true;
+}
 
 #if defined(ESP8266)
 const char* resetReason() {
@@ -127,7 +136,7 @@ void drainRx(uint32_t wait_ms) {
 
 void report() {
     const Pairing& p = g_radio.pairing();
-    g_last = g_sensor.read();
+    measure();
 
     tmp::Telemetry t = {};
     tmp::initHeader(t.h, tmp::kTelemetry, p.net_id, g_radio.nextSeq());
@@ -240,6 +249,7 @@ void setup() {
 #endif
     display::begin();
     g_sensor.begin();
+    measure();   // first reading for the OLED right away
     g_rtc.begin(Wire);
     if (!g_radio.begin()) {
         Serial.println("[radio] init failed: restarting in 5 s");
@@ -284,6 +294,7 @@ void loop() {
             ledPulse(50);
             g_radio.helloSweep(tmp::kNodeRoom);
         }
+        if (!g_have_read || now - g_last_read_ms >= 30000u) measure();   // the OLED shows it before pairing too
         g_next_report_ms = now + 2000;   // first report soon after pairing, never a stale deadline
         delay(10);
         return;
