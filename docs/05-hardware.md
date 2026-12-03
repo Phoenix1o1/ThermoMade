@@ -122,7 +122,9 @@ unknown time, AUTO runs as Comfort and the screen shows `Ora non impostata`.
 ### Light sensing: the CYD's own LDR is enough
 
 The CYD has a light-dependent resistor on GPIO 34, on the **front**, left of the display. Its
-stock circuit has a small range and it sees the display backlight, so the firmware:
+stock circuit has a small range and it sees the display backlight. Measured on Andrea's 2USB board
+(2026-12-03, console `ldr`): **0 in a lit room**, ~450–770 at 0 dB with a fingertip over it, so
+it only resolves dim to dark (enough for night dimming). The firmware:
 
 - reads it only after the backlight has been off for 1 s (every 2 s, 8-sample average, ADC at 0 dB
   for more sensitivity), keeps that value while the screen is on;

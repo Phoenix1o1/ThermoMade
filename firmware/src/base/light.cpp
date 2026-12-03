@@ -78,8 +78,6 @@ void diag() {
                       static_cast<unsigned long>(raw / 8), static_cast<unsigned long>(mv / 8));
     }
     analogSetPinAttenuation(cfg::kPinLdr, ADC_0db);
-    // GPIO 35 is a spare, floating ADC1 input: a non-zero value here shows the ADC itself works.
-    Serial.printf("adc GPIO 35 (spare, floating, for comparison): raw %d\n", analogRead(35));
 }
 
 int8_t pct() { return g_pct; }
