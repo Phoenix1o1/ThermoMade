@@ -17,6 +17,7 @@ void poll(uint32_t now_ms, bool backlight_off_for_1s);
 int8_t pct();          // 0..100, -1 = not known yet (range not learned)
 uint16_t raw();        // last dark-screen reading (filtered), 0..4095, higher = darker
 uint16_t rawLive();    // last reading whatever the backlight state
+void diag();           // console 'ldr': the pin read directly at 0 dB and 11 dB
 uint16_t rangeBright();
 uint16_t rangeDark();
 }  // namespace light

@@ -64,6 +64,24 @@ void poll(uint32_t now_ms, bool backlight_off_for_1s) {
     g_pct = static_cast<int8_t>(p + 0.5f);
 }
 
+// Console 'ldr': the pin read directly, at the working range (0 dB, ~0-1 V) and the full range
+// (11 dB, ~0-3.1 V), to tell a dead sensor from a range problem.
+void diag() {
+    for (int k = 0; k < 2; ++k) {
+        if (k == 1) analogSetPinAttenuation(cfg::kPinLdr, ADC_11db);
+        uint32_t raw = 0, mv = 0;
+        for (int i = 0; i < 8; ++i) {
+            raw += static_cast<uint32_t>(analogRead(cfg::kPinLdr));
+            mv += analogReadMilliVolts(cfg::kPinLdr);
+        }
+        Serial.printf("ldr GPIO %d at %s: raw %lu  %lu mV\n", cfg::kPinLdr, k ? "11 dB" : "0 dB",
+                      static_cast<unsigned long>(raw / 8), static_cast<unsigned long>(mv / 8));
+    }
+    analogSetPinAttenuation(cfg::kPinLdr, ADC_0db);
+    // GPIO 35 is a spare, floating ADC1 input: a non-zero value here shows the ADC itself works.
+    Serial.printf("adc GPIO 35 (spare, floating, for comparison): raw %d\n", analogRead(35));
+}
+
 int8_t pct() { return g_pct; }
 uint16_t raw() { return g_raw; }
 uint16_t rawLive() { return g_live; }

@@ -51,7 +51,7 @@ bool parseLong(const char* s, long* out) {
 void help() {
     Serial.println(
         "TermoMade base console\n"
-        "  status | params | get <name> | set <name> <value>\n"
+        "  status | params | get <name> | set <name> <value> | ldr (light sensor pin)\n"
         "  mode auto|comfort|night|away|off      sp <degC>      boost <min>|off\n"
         "  arrive   (ARRIVO: back to AUTO + forced heating, see 'get arrival_force_min')\n"
         "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
@@ -231,6 +231,7 @@ void execute(char* line) {
 
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { help(); return; }
     if (!strcmp(cmd, "status") || !strcmp(cmd, "s")) { status(); return; }
+    if (!strcmp(cmd, "ldr")) { light::diag(); return; }
     if (!strcmp(cmd, "params")) {
         const tmc::ControlParams p = shared::read().cfg.params;
         for (int i = 0; i < kParamCount; ++i) printParam(p, i);
