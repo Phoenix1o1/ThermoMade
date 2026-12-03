@@ -28,7 +28,9 @@ uint16_t readRaw() {
 namespace light {
 
 void begin() {
-    pinMode(cfg::kPinLdr, INPUT);
+    // Core 3.x attaches the ADC channel on the first analogRead(); setting the attenuation before
+    // that fails ("Pin is not configured as analog channel"). No pinMode(): it would detach it.
+    (void)analogRead(cfg::kPinLdr);
     analogSetPinAttenuation(cfg::kPinLdr, ADC_0db);   // ~0-1 V: more sensitivity for this weak divider
 }
 

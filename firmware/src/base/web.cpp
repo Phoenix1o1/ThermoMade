@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
 #include <Update.h>
+#include <atomic>
 #include <cmath>
 #include "base_config.h"
 #include "history.h"
@@ -14,6 +15,9 @@
 namespace {
 AsyncWebServer g_srv(80);
 bool g_ota_ok = false;
+bool g_ota_denied = false;
+std::atomic<uint32_t> g_ota_until_ms{0};
+std::atomic<bool> g_ota_window{false};
 
 // request argument from the form body or the query string; nullptr if absent
 const char* arg(AsyncWebServerRequest* rq, const char* name) {
@@ -43,8 +47,10 @@ bool post(ReqType t, int32_t i = 0, double d = 0.0, uint32_t u = 0) {
     r.i = i;
     r.d = d;
     r.u = u;
-    return shared::postRequest(r);
+    return shared::postRequest(r, 0);   // async_tcp task: never wait for the queue
 }
+
+int16_t sat16(double x, double lo, double hi) { return static_cast<int16_t>(x < lo ? lo : (x > hi ? hi : x)); }
 
 // JSON number, or null for NaN/inf (printf would write "nan", which is not JSON)
 void jnum(AsyncResponseStream* o, const char* key, double v, int dec, bool valid = true) {
@@ -98,13 +104,10 @@ void handleStatus(AsyncWebServerRequest* rq) {
     o->printf("\"sched_day\":%d,\"sched_night\":%d,\"scr_timeout\":%u,\"scr_max\":%u,\"scr_min\":%u,\"scr_auto\":%u,",
               day, night, s.cfg.screen_timeout_s, s.cfg.brightness, s.cfg.brightness_min, s.cfg.auto_brightness);
     {   // heating profile: 0 eco, 1 balanced, 2 performance, -1 mixed
-        const tmc::ControlParams& p = s.cfg.params;
-        int prof = -1;
-        if (p.recovery_schedule == p.recovery_user && p.recovery_user == p.recovery_arrival)
-            prof = p.recovery_schedule == tmc::Recovery::Efficient ? 0 : (p.recovery_schedule == tmc::Recovery::Balanced ? 1 : 2);
-        o->printf("\"profile\":%d,", prof);
+        o->printf("\"profile\":%d,", profileOf(s.cfg.params));
     }
     o->printf("\"pairing\":%s,", s.pairing_open ? "true" : "false");
+    o->printf("\"ota_left_s\":%lu,", static_cast<unsigned long>(web::updateWindowLeftS()));
     o->printf("\"fw\":\"%d.%d\",\"uptime_s\":%lu,\"reset\":\"%s\"}", TM_FW_MAJOR, TM_FW_MINOR,
               static_cast<unsigned long>(st.uptime_ms / 1000u), s.reset_reason);
     rq->send(o);
@@ -176,13 +179,9 @@ void handleCmd(AsyncWebServerRequest* rq) {
     else if (!strcmp(c, "boost") && hv && v >= 1 && v <= 240) ok = post(ReqType::StartBoost, static_cast<int32_t>(v));
     else if (!strcmp(c, "stop")) ok = post(ReqType::StopBoost);
     else if (!strcmp(c, "arrive")) ok = post(ReqType::Arrive);
-    else if (!strcmp(c, "limp") && hv && v <= 1) ok = post(ReqType::SetLimpLevel, 0, v);   // v < 0: automatic
-    else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2) {   // sets the three recovery_* parameters together
-        static const int kRec[3] = {0, 2, 1};
-        ok = true;
-        for (const char* n : {"recovery_schedule", "recovery_user", "recovery_arrival"})
-            ok = post(ReqType::SetParam, findParam(n), kRec[static_cast<int>(v)]) && ok;
-    }
+    else if (!strcmp(c, "limp") && hv && v <= 0.30 + 1e-9) ok = post(ReqType::SetLimpLevel, 0, v);   // v < 0: automatic
+    else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2)   // the three recovery_* parameters together
+        ok = post(ReqType::SetProfile, static_cast<int32_t>(v));
     else if (!strcmp(c, "save")) ok = post(ReqType::SaveNow);
     else if (!strcmp(c, "pair")) { radio_base::openPairing(); ok = true; }   // 60 s window, like the touch screen
     else if (!strcmp(c, "time") && hv && v > 0 && v < 4294967295.0 && tmu::plausibleUnix(static_cast<uint32_t>(v)))
@@ -204,11 +203,11 @@ void handleCmd(AsyncWebServerRequest* rq) {
         Request r;
         r.type = ReqType::SetScreen;
         double x = 0;
-        r.i = hv ? static_cast<int32_t>(v) : 0;
-        r.v[0] = num(arg(rq, "v2"), &x) ? static_cast<int16_t>(x) : -1;
-        r.v[1] = num(arg(rq, "v3"), &x) ? static_cast<int16_t>(x) : -1;
+        r.i = hv ? sat16(v, 0, 255) : 0;
+        r.v[0] = num(arg(rq, "v2"), &x) ? sat16(x, 0, 255) : -1;
+        r.v[1] = num(arg(rq, "v3"), &x) ? sat16(x, 0, 255) : -1;
         r.v[2] = num(arg(rq, "v4"), &x) ? static_cast<int16_t>(x != 0) : -1;
-        ok = shared::postRequest(r);
+        ok = shared::postRequest(r, 0);
     }
     reply(rq, ok, ok ? "queued" : "bad command or value");
 }
@@ -229,24 +228,45 @@ void begin() {
     g_srv.on(
         "/api/update", HTTP_POST,
         [](AsyncWebServerRequest* rq) {
-            const bool ok = g_ota_ok && !Update.hasError();
-            reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
+            const bool ok = g_ota_ok && Update.isFinished() && !Update.hasError();
+            if (g_ota_denied) reply(rq, false, "update not enabled: SISTEMA -> AGGIORNA FW on the thermostat");
+            else reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
+            g_ota_denied = false;
             if (ok) post(ReqType::Reboot);
             g_ota_ok = false;
         },
         [](AsyncWebServerRequest*, String, size_t index, uint8_t* data, size_t len, bool final) {
             if (index == 0) {
                 Update.abort();   // drop a previous broken upload
-                g_ota_ok = len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
+                g_ota_denied = web::updateWindowLeftS() == 0;
+                if (g_ota_denied) Serial.println("[ota] upload REFUSED: not enabled on the device (SISTEMA -> AGGIORNA FW)");
+                g_ota_ok = !g_ota_denied && len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
                 Serial.printf("[ota] upload started: %s\n", g_ota_ok ? "ok" : "REJECTED (not an ESP32 image?)");
             }
             if (g_ota_ok && len && Update.write(data, len) != len) g_ota_ok = false;
             if (final && g_ota_ok) g_ota_ok = Update.end(true);
-            if (final) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
+            if (final && !g_ota_denied) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
+            if (final && g_ota_ok) web::allowUpdate(0);   // one image per window
         });
     g_srv.onNotFound([](AsyncWebServerRequest* rq) { rq->send(404, "text/plain", "not found"); });
     g_srv.begin();
     Serial.println("[web] http://192.168.4.1");
+}
+
+void allowUpdate(uint32_t minutes) {
+    g_ota_until_ms = millis() + minutes * 60000u;
+    g_ota_window = minutes > 0;
+    Serial.printf("[ota] firmware upload %s\n", minutes ? "enabled for a few minutes" : "disabled");
+}
+
+uint32_t updateWindowLeftS() {
+    if (!g_ota_window) return 0;
+    const int32_t left = static_cast<int32_t>(g_ota_until_ms.load() - millis());
+    if (left <= 0) {
+        g_ota_window = false;
+        return 0;
+    }
+    return static_cast<uint32_t>(left) / 1000u + 1u;
 }
 
 }  // namespace web

@@ -9,6 +9,9 @@
 #include "param_table.h"
 #include "radio_base.h"
 #include "tm_deadline.h"
+#include "tm_protocol.h"
+#include "tm_util.h"
+#include "web.h"
 
 namespace {
 
@@ -297,8 +300,7 @@ void buildStatus(const Snapshot& s, Row* r) {
     else snprintf(r[3].a, sizeof r[3].a, "nodo stanza: NON accoppiato");
     char t[24] = "NON IMPOSTATA";
     if (s.time_valid) fmtLocal(t, sizeof t, s.unix_time);
-    snprintf(r[3].b, sizeof r[3].b, "ora %s (%s)", t,
-             s.time_src == TimeSrc::Manual ? "manuale" : (s.time_src == TimeSrc::NodeRtc ? "RTC nodo" : "-"));
+    snprintf(r[3].b, sizeof r[3].b, "ora %s (%s)", t, timeSrcName(s.time_src, true));
     char up[16];
     fmtUptime(up, sizeof up, st.uptime_ms);
     snprintf(r[4].a, sizeof r[4].a, "luce %d%% (%u)  rele %s  SD %s", s.light_pct, s.light_raw, s.relay_on ? "ON" : "off",
@@ -311,7 +313,7 @@ void buildTime(const Snapshot& s, Row* r) {
     if (s.time_valid) {
         char t[24];
         fmtLocal(t, sizeof t, s.unix_time);
-        snprintf(r[0].a, sizeof r[0].a, "Ora attuale: %s (%s)", t, s.time_src == TimeSrc::Manual ? "manuale" : "RTC nodo");
+        snprintf(r[0].a, sizeof r[0].a, "Ora attuale: %s (%s)", t, timeSrcName(s.time_src, true));
     } else {
         snprintf(r[0].a, sizeof r[0].a, "Ora attuale: NON IMPOSTATA");
         r[0].col = kAccent;
@@ -334,19 +336,14 @@ void buildTime(const Snapshot& s, Row* r) {
 
 // Heating profile = the three recovery_* parameters set together.
 // 0 ECO (Efficient), 1 BALANCED, 2 PERFORMANCE (Fast), -1 mixed (set by hand on AVANZATE).
-constexpr int kProfRecovery[3] = {0, 2, 1};   // tmc::Recovery value per profile
 int g_prof_pending = -1;
 tmu::Deadline g_prof_until;
 int profileOf(const Snapshot& s) {
     if (active(g_prof_until)) return g_prof_pending;
-    const tmc::ControlParams& p = s.cfg.params;
-    if (p.recovery_schedule != p.recovery_user || p.recovery_user != p.recovery_arrival) return -1;
-    for (int k = 0; k < 3; ++k)
-        if (static_cast<int>(p.recovery_schedule) == kProfRecovery[k]) return k;
-    return -1;
+    return ::profileOf(s.cfg.params);
 }
 void setProfile(int k) {
-    for (const char* n : {"recovery_schedule", "recovery_user", "recovery_arrival"}) post(ReqType::SetParam, pidx(n), kProfRecovery[k]);
+    post(ReqType::SetProfile, k);
     g_prof_pending = k;
     g_prof_until.arm(millis(), 2500);
 }
@@ -405,7 +402,9 @@ void buildSensors(const Snapshot& s, Row* r) {
     else snprintf(r[1].a, sizeof r[1].a, "CYD: sonda DS18B20 assente");
     snprintf(r[1].b, sizeof r[1].b, "correzione: %.1f h di dati (%s)", f.offset_learned_s / 3600.0,
              f.offset_ready ? "in uso" : "non in uso");
-    buttons(r[2], s.pairing_open ? "ACCOPPIAMENTO APERTO" : "ACCOPPIA SENSORE", "", s.pairing_open ? 1 : 0);
+    buttons(r[2], s.pairing_open ? "IN ASCOLTO" : "ACCOPPIA",
+            radio_base::commandPending() ? "IN ATTESA..." : "IDENTIFICA",
+            static_cast<uint8_t>((s.pairing_open ? 1 : 0) | (radio_base::commandPending() ? 2 : 0)));
     buttons(r[3], confirmLabel(3, 0, "DIMENTICA"), confirmLabel(3, 1, "AZZERA CORR."),
             static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
     const char* n = noteFor(kSensors);
@@ -469,7 +468,12 @@ void buildSystem(const Snapshot& s, Row* r) {
     buttons(r[2], "SPENTO (OFF)", "SALVA ADESSO", s.mode == tmc::Mode::Off ? 1 : 0);
     buttons(r[3], confirmLabel(3, 0, "RIAVVIA"), confirmLabel(3, 1, "AZZERA APPR."),
             static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
-    buttons(r[4], confirmLabel(4, 0, "RIPRISTINO DI FABBRICA"), "", confirmHot(4, 0));
+    char ota[24];
+    const uint32_t left = web::updateWindowLeftS();
+    if (left) snprintf(ota, sizeof ota, "AGGIORNA FW (%lu')", static_cast<unsigned long>((left + 59) / 60));
+    else snprintf(ota, sizeof ota, "AGGIORNA FW");
+    buttons(r[4], confirmLabel(4, 0, "AZZERA TUTTO"), ota,
+            static_cast<uint8_t>(confirmHot(4, 0) | (left ? 2 : 0)));
 }
 
 void build(const Snapshot& s, Row* r) {
@@ -523,9 +527,11 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
                 lt.tm_min = g_te.m;
                 lt.tm_isdst = -1;   // Europe/Rome rules decide CET / CEST
                 const time_t t = mktime(&lt);
-                if (t > 0) {
+                if (t > 0 && tmu::plausibleUnix(static_cast<uint32_t>(t))) {
                     post(ReqType::SetTime, 0, 0.0, static_cast<uint32_t>(t));
                     note("Ora impostata!");
+                } else {
+                    note("Data non valida");
                 }
             }
             break;
@@ -553,7 +559,10 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             }
             break;
         case kSensors:
-            if (row == 2) radio_base::openPairing();
+            if (row == 2 && code == kLeft) radio_base::openPairing();
+            if (row == 2 && code == kRight)
+                note(radio_base::sendCommand(tmp::kCmdIdentify) ? "Il sensore lampeggia entro 30 s"
+                                                                 : "Nessun sensore accoppiato");
             if (row == 3 && code == kLeft && confirmTap(3, 0)) { radio_base::forgetAll(); note("Sensori dimenticati"); }
             if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 2); note("Correzione CYD azzerata"); }
             break;
@@ -581,7 +590,11 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             if (row == 2 && code == kRight) { post(ReqType::SaveNow); note("Salvato"); }
             if (row == 3 && code == kLeft && confirmTap(3, 0)) post(ReqType::Reboot);
             if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 3); note("Apprendimento azzerato"); }
-            if (row == 4 && confirmTap(4, 0)) post(ReqType::FactoryReset);
+            if (row == 4 && code == kLeft && confirmTap(4, 0)) post(ReqType::FactoryReset);
+            if (row == 4 && code == kRight) {
+                if (web::updateWindowLeftS()) { web::allowUpdate(0); note("Aggiornamento chiuso"); }
+                else { web::allowUpdate(10); note("Aggiornamento dal telefono: 10 min"); }
+            }
             break;
         default: break;
     }

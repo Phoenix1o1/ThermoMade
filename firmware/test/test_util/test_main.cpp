@@ -63,6 +63,13 @@ static void test_ds3231_roundtrip() {
     // garbage (all 0xFF from a missing chip) is rejected
     uint8_t bad[7] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     TEST_ASSERT_FALSE(ds3231Decode(bad, &t));
+    // impossible dates and non-BCD digits are rejected (31 Feb would become 3 Mar)
+    uint8_t feb31[7] = {0x00, 0x00, 0x12, 1, 0x31, 0x02, 0x26};
+    TEST_ASSERT_FALSE(ds3231Decode(feb31, &t));
+    uint8_t feb29_leap[7] = {0x00, 0x00, 0x12, 1, 0x29, 0x02, 0x28};
+    TEST_ASSERT_TRUE(ds3231Decode(feb29_leap, &t));
+    uint8_t nibble[7] = {0x00, 0x00, 0x12, 1, 0x2A, 0x05, 0x26};
+    TEST_ASSERT_FALSE(ds3231Decode(nibble, &t));
     TEST_ASSERT_TRUE(plausibleUnix(toUnix(2026, 11, 9, 0, 0, 0)));
     TEST_ASSERT_FALSE(plausibleUnix(0));
 }

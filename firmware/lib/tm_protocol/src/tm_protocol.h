@@ -1,6 +1,10 @@
-// TermoMade ESP-NOW protocol v1 (docs/06). Shared by every node. Pure C++17.
+// TermoMade ESP-NOW protocol v2 (docs/06). Shared by every node. Pure C++17.
 // Frames are packed little-endian structs, always <= 250 bytes (ESP-NOW v1 payload limit).
 // Identity of a node = its MAC address (from the ESP-NOW receive info), not a field.
+// v2: every frame on the air is  body | tag[8],  tag = SipHash-2-4(key, sender MAC | body) with a
+// key shared by the base and its nodes (TM_NET_KEY in secrets.h). Freshness: telemetry carries
+// the node's boot counter + seq (the base only accepts newer ones); ACK and CMD echo them, and the
+// HelloAck echoes the HELLO's random nonce, so recorded frames cannot be replayed.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,7 +12,8 @@
 namespace tmp {
 
 constexpr uint16_t kMagic = 0x4D54;        // bytes 'T','M' on the wire (little-endian)
-constexpr uint8_t kVersion = 1;
+constexpr uint8_t kVersion = 2;
+constexpr size_t kTagLen = 8;
 constexpr int kMaxReadings = 16;
 constexpr int kMaxFrame = 250;
 
@@ -66,6 +71,7 @@ struct Hello {                 // node -> broadcast (pairing / re-discovery)
     uint8_t fw_major;
     uint8_t fw_minor;
     uint8_t reserved;
+    uint32_t nonce;            // random, echoed by the HelloAck
 };
 
 struct HelloAck {              // base -> node
@@ -73,6 +79,7 @@ struct HelloAck {              // base -> node
     uint8_t base_mac[6];
     uint8_t channel;
     uint8_t role;
+    uint32_t nonce;            // = the HELLO's
 };
 
 struct Telemetry {             // node -> base, unicast
@@ -84,12 +91,14 @@ struct Telemetry {             // node -> base, unicast
     uint16_t battery_mv;       // 0 = mains/USB powered
     uint16_t uptime_min;
     uint32_t rtc_time;         // unix time from the node RTC, 0 = none
+    uint32_t boot;             // node boot counter (persisted, +1 at every start); with h.seq = freshness
     uint8_t count;
     Reading r[kMaxReadings];   // only `count` entries are sent
 };
 
 struct Ack {                   // base -> node, answer to every telemetry
-    Header h;
+    Header h;                  // h.seq = the telemetry's seq
+    uint32_t echo_boot;        // = the telemetry's boot
     uint32_t unix_time;        // 0 = base has no valid time
     uint8_t time_src;          // TimeSrc
     uint8_t role;
@@ -102,8 +111,10 @@ struct Ack {                   // base -> node, answer to every telemetry
     uint8_t alarms;            // low byte of the controller alarm bits
 };
 
-struct Cmd {                   // base -> node
+struct Cmd {                   // base -> node, sent right after an ACK
     Header h;
+    uint32_t echo_boot;        // boot + seq of the telemetry just answered (freshness)
+    uint16_t echo_seq;
     uint8_t cmd;
     uint8_t arg;
 };
@@ -111,7 +122,7 @@ struct Cmd {                   // base -> node
 
 static_assert(sizeof(Header) == 8, "Header size");
 static_assert(sizeof(Reading) == 4, "Reading size");
-static_assert(sizeof(Telemetry) <= kMaxFrame, "Telemetry too big for ESP-NOW v1");
+static_assert(sizeof(Telemetry) + kTagLen <= kMaxFrame, "Telemetry too big for ESP-NOW v1");
 static_assert(sizeof(Ack) <= kMaxFrame, "Ack too big");
 
 constexpr size_t kTelemetryFixed = offsetof(Telemetry, r);
@@ -138,5 +149,23 @@ inline double fromCenti(int16_t v) { return static_cast<double>(v) / 100.0; }
 // On success returns the message type, otherwise 0. `copy` (optional) receives the frame,
 // zero-padded to its struct size so short-but-valid frames are safe to read.
 uint8_t validate(const uint8_t* data, int len, uint8_t expect_net_id, void* copy = nullptr, size_t copy_size = 0);
+
+// ---- authentication (v2) ----
+struct Key {
+    uint8_t b[16];
+};
+uint64_t sipHash24(const Key& k, const uint8_t* data, size_t len);
+// 16-byte key from a passphrase of any length (TM_NET_KEY).
+Key keyFromPassphrase(const char* s);
+// Append the tag after `body_len` bytes of `frame`. Returns the length to send, 0 if `cap` is too small.
+size_t seal(uint8_t* frame, size_t body_len, size_t cap, const uint8_t sender_mac[6], const Key& k);
+// Check the tag against the sender's MAC, then validate() the body. Returns the type or 0.
+uint8_t unseal(const uint8_t* data, int len, const uint8_t sender_mac[6], const Key& k, uint8_t expect_net_id,
+               void* copy = nullptr, size_t copy_size = 0);
+// (boot, seq) strictly newer than (last_boot, last_seq)? seq compared modulo 2^16.
+inline bool isNewer(uint32_t boot, uint16_t seq, uint32_t last_boot, uint16_t last_seq) {
+    if (boot != last_boot) return boot > last_boot;
+    return static_cast<int16_t>(static_cast<uint16_t>(seq - last_seq)) > 0;
+}
 
 }  // namespace tmp

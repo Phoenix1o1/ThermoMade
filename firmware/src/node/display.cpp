@@ -91,7 +91,13 @@ namespace display {
 
 void begin() {
     g_oled.setBusClock(cfg::kI2cHz);   // same speed as the sensors
-    g_ok = g_oled.begin();
+    pinMode(cfg::kPinOledReset, OUTPUT);   // the SSD1306 ignores I2C while held in reset
+    digitalWrite(cfg::kPinOledReset, LOW);
+    delay(5);
+    digitalWrite(cfg::kPinOledReset, HIGH);
+    delay(5);
+    Wire.beginTransmission(0x3C);      // U8g2's begin() returns true even with no display
+    g_ok = Wire.endTransmission() == 0 && g_oled.begin();
     g_oled.setContrast(40);            // low: less burn-in, less heat near the sensor
     g_oled.clearBuffer();
     g_oled.setFont(u8g2_font_helvB10_tr);

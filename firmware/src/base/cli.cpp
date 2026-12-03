@@ -1,5 +1,6 @@
 #include "cli.h"
 #include <Arduino.h>
+#include <cmath>
 #include <time.h>
 #include "base_config.h"
 #include "light.h"
@@ -7,7 +8,9 @@
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
+#include "tm_protocol.h"
 #include "ui.h"
+#include "web.h"
 
 namespace {
 
@@ -31,7 +34,7 @@ bool parseDouble(const char* s, double* out) {
     if (!s) return false;
     char* end = nullptr;
     const double v = strtod(s, &end);
-    if (end == s || *end != 0 || !(v == v)) return false;
+    if (end == s || *end != 0 || !std::isfinite(v)) return false;
     *out = v;
     return true;
 }
@@ -54,7 +57,8 @@ void help() {
         "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
         "  time YYYY-MM-DD HH:MM[:SS]            (local time, Europe/Rome)\n"
         "  sched | sched default | sched <all|wk|we|mon..sun> HH:MM=C|N [HH:MM=C|N ...]\n"
-        "  pair | forget-nodes\n"
+        "  pair | forget-nodes | node identify|reboot|forget   (room node, after its next report)\n"
+        "  ota [off]   (allow a firmware upload from the web page for 10 min)\n"
         "  touch on|off | cal <xmin> <xmax> <ymin> <ymax> <swap> <invx> <invy>\n"
         "  screen <timeout_s> [max 10-255] [min 1-255] [auto 0/1]\n"
         "  reset-learning duty|offset|all | save | reboot | factory YES");
@@ -84,7 +88,7 @@ void status() {
         struct tm lt;
         localtime_r(&t, &lt);
         strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &lt);
-        Serial.printf("time   %s (%s)\n", b, s.time_src == TimeSrc::Manual ? "manual/phone" : "node RTC");
+        Serial.printf("time   %s (%s)\n", b, timeSrcName(s.time_src, false));
     } else {
         Serial.println("time   UNKNOWN (AUTO runs as Comfort; set it with 'time')");
     }
@@ -157,7 +161,9 @@ uint8_t parseDays(const char* s) {
 
 void cmdSched(char* save) {
     const char* a = strtok_r(nullptr, " ", &save);
-    tmc::WeekSchedule w = shared::read().cfg.schedule;
+    const Snapshot snap = shared::read();
+    if (snap.seq == 0) { Serial.println("ERR not ready, try again"); return; }
+    tmc::WeekSchedule w = snap.cfg.schedule;
     if (!a) {
         printSchedule(w);
         return;
@@ -280,7 +286,7 @@ void execute(char* line) {
         args();
         long pct = 0;
         if (a1 && !strcmp(a1, "auto")) { post(ReqType::SetLimpLevel, 0, -1.0); Serial.println("OK automatic"); return; }
-        if (!parseLong(a1, &pct) || pct < 0 || pct > 60) { Serial.println("ERR usage: limp auto|<0..60 %>"); return; }
+        if (!parseLong(a1, &pct) || pct < 0 || pct > 30) { Serial.println("ERR usage: limp auto|<0..30 %>"); return; }
         post(ReqType::SetLimpLevel, 0, pct / 100.0);
         Serial.println("OK (only used while no temperature is valid; capped at limp_max; forgotten at reboot)");
         return;
@@ -289,6 +295,23 @@ void execute(char* line) {
     if (!strcmp(cmd, "sched")) { cmdSched(save); return; }
     if (!strcmp(cmd, "pair")) { radio_base::openPairing(); Serial.println("OK pairing open for 60 s"); return; }
     if (!strcmp(cmd, "forget-nodes")) { radio_base::forgetAll(); Serial.println("OK all nodes forgotten"); return; }
+    if (!strcmp(cmd, "node")) {
+        args();
+        uint8_t c = 0;
+        if (a1 && !strcmp(a1, "identify")) c = tmp::kCmdIdentify;
+        else if (a1 && !strcmp(a1, "reboot")) c = tmp::kCmdReboot;
+        else if (a1 && !strcmp(a1, "forget")) c = tmp::kCmdForget;
+        if (!c) { Serial.println("ERR usage: node identify|reboot|forget"); return; }
+        Serial.println(radio_base::sendCommand(c) ? "OK sent after the node's next report (<= 30 s)" : "ERR no room node paired");
+        return;
+    }
+    if (!strcmp(cmd, "ota")) {
+        args();
+        const bool off = a1 && !strcmp(a1, "off");
+        web::allowUpdate(off ? 0 : 10);
+        Serial.println(off ? "OK firmware upload disabled" : "OK firmware upload allowed for 10 min (web page)");
+        return;
+    }
     if (!strcmp(cmd, "touch")) {
         args();
         const bool on = a1 && !strcmp(a1, "on");

@@ -18,6 +18,15 @@ jobs:
       - name: Unit tests
         working-directory: firmware
         run: pio test -e native
+      - name: Golden vectors match the simulator
+        run: |
+          pip install numpy matplotlib
+          cd tools/sim && python3 gen_golden.py /tmp/golden.h >/dev/null
+          diff -q /tmp/golden.h ../../firmware/test/test_golden/golden_data.h
+      - name: Log analysis tool (fake logs)
+        run: |
+          python3 tools/analysis/make_fake_logs.py -o /tmp/logs --days 2
+          python3 tools/analysis/tm_logs.py summary /tmp/logs
 
   # Build all three firmware images and keep the binaries
   firmware:
@@ -25,7 +34,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        env: [base_cyd, node_sht4x, node_sht31, node_dht22, node8266_sht31, node8266_dht22, heltec8_sht31]
+        env: [base_cyd, node_sht4x, node_sht31, node_dht22, node8266_sht31, node8266_sht4x, node8266_dht22,
+              heltec8_sht31, heltec8_sht4x, heltec8_dht22]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -42,7 +52,13 @@ jobs:
         run: pip install platformio
       - name: Build (no secrets.h needed, the base falls back to a default)
         working-directory: firmware
-        run: pio run -e ${{ matrix.env }}
+        run: |
+          pio run -e ${{ matrix.env }} -t clean
+          pio run -e ${{ matrix.env }} 2>&1 | tee build.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: No compiler warnings in our code
+        working-directory: firmware
+        run: "! grep -E '(src|lib/tm_)[^ ]*: warning' build.log | grep -v '.pio/libdeps/' | grep ."
       - name: Upload firmware.bin
         if: matrix.env != 'base_cyd'
         uses: actions/upload-artifact@v4

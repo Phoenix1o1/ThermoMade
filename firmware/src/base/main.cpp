@@ -23,6 +23,7 @@
 #include "relay.h"
 #include "settings.h"
 #include "shared.h"
+#include "tm_netkey.h"
 #include "temp_local.h"
 #include "timekeeper.h"
 #include "tm_protocol.h"
@@ -136,6 +137,16 @@ void handleRequest(const Request& r, uint32_t now) {
                 g_cfg.params = g_ctl.params();
                 markDirty(now);
                 Serial.printf("[cfg] %s = %.4g\n", kParams[r.i].name, getParam(g_cfg.params, r.i));
+            }
+            break;
+        case ReqType::SetProfile:
+            if (r.i >= 0 && r.i <= 2) {
+                tmc::ControlParams p = g_ctl.params();
+                applyProfile(p, r.i);
+                g_ctl.setParams(p);
+                g_cfg.params = g_ctl.params();
+                markDirty(now);
+                Serial.printf("[cfg] heating profile %ld\n", static_cast<long>(r.i));
             }
             break;
         case ReqType::SaveNow: saveAll(); break;
@@ -333,6 +344,9 @@ void setup() {
 #endif
 #ifdef TM_AP_PASS_IS_DEFAULT
     Serial.println("[wifi] WARNING: default AP password - create include/secrets.h (see secrets.h.example)");
+#endif
+#ifdef TM_NET_KEY_IS_DEFAULT
+    Serial.println("[radio] WARNING: default radio key - set TM_NET_KEY in include/secrets.h (base AND sensors)");
 #endif
     radio_base::begin(g_cfg.net_id, g_cfg.ap_channel, ssid, TM_AP_PASS);
     web::begin();

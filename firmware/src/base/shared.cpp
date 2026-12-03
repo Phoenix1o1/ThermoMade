@@ -19,8 +19,8 @@ void init() {
     g_mtx = xSemaphoreCreateMutex();
 }
 
-bool postRequest(const Request& r) {
-    if (g_req && xQueueSend(g_req, &r, pdMS_TO_TICKS(50)) == pdTRUE) return true;
+bool postRequest(const Request& r, uint32_t wait_ms) {
+    if (g_req && xQueueSend(g_req, &r, pdMS_TO_TICKS(wait_ms)) == pdTRUE) return true;
     ++g_dropped;
     return false;
 }

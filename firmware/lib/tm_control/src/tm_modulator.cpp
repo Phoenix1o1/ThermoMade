@@ -19,7 +19,7 @@ PulseTargets pulseTargets(const ControlParams& p, double u) {
     const double off_min = static_cast<double>(p.off_min_s);
     const double uc = crossoverDuty(p);
     PulseTargets t{};
-    if (!(u == u) || u < p.u_min) {                 // includes NaN
+    if (!(u > 0.0) || u < p.u_min) {               // NaN and u = 0 too (u_min may be set to 0)
         t.on_ms = secondsToMs(on_min);
         t.off_ms = kForeverMs;
         t.demand = false;

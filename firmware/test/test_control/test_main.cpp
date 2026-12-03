@@ -713,6 +713,61 @@ static void test_controller_fuzz_hard_rules() {
     }
 }
 
+// Lowering OFF_MIN / ON_MIN never shortens a pause or a pulse already running (hard rules 1-2).
+static void test_fsm_lowered_minimums_apply_next_cycle() {
+    ControlParams p;
+    ValveFsm f(p);
+    f.begin(0, true);
+    TEST_ASSERT_TRUE(f.step(0, want(true, 180000, 600000)));
+    p.on_min_s = 60;                                        // lowered while open
+    ValveRequest none = want(false, 0, kForeverMs);
+    for (uint32_t t = 1000; t < 180000; t += 1000) TEST_ASSERT_TRUE(f.step(t, none));
+    TEST_ASSERT_FALSE(f.step(180000, none));                // closed after the old 180 s
+    p.off_min_s = 60;                                       // lowered during the pause
+    ValveRequest go = want(true, kForeverMs, 0);
+    for (uint32_t t = 181000; t < 180000 + 300000; t += 1000) TEST_ASSERT_FALSE(f.step(t, go));
+    TEST_ASSERT_EQUAL_UINT32(1000, f.lockoutRemainingMs());   // 1 s left at 479 s
+    TEST_ASSERT_TRUE(f.step(480000, go));                   // reopens after the old 300 s
+    // the next cycle uses the new values: open 60 s, then 60 s of pause
+    TEST_ASSERT_FALSE(f.step(540000, none));
+    TEST_ASSERT_FALSE(f.step(599000, go));
+    TEST_ASSERT_TRUE(f.step(600000, go));
+    // raising OFF_MIN applies at once
+    TEST_ASSERT_FALSE(f.step(660000, none));
+    p.off_min_s = 300;
+    TEST_ASSERT_FALSE(f.step(760000, go));
+    TEST_ASSERT_TRUE(f.step(960000, go));
+}
+
+// A room sensor stuck at a warm value must not "teach" the offset until the CYD agrees with it:
+// the colder sensor keeps being used for a whole day (antifreeze in AWAY keeps working).
+static void test_fusion_stuck_room_does_not_drag_offset() {
+    ControlParams p;
+    p.median3 = false;
+    Fusion g(p);
+    uint32_t t = 0;
+    for (int k = 0; k < 200; ++k, t += 30000) { g.onRoom(t, 20.0, 40.0); g.onBase(t, true, 21.0); g.update(t, false); }
+    TEST_ASSERT_TRUE(g.out().offset_ready);
+    for (int k = 0; k < 2880; ++k, t += 30000) { g.onRoom(t, 20.0, 40.0); g.onBase(t, true, 8.0); g.update(t, false); }
+    TEST_ASSERT_DOUBLE_WITHIN(0.1, 1.0, g.out().offset);
+    TEST_ASSERT_TRUE(g.out().disagree);
+    TEST_ASSERT_EQUAL(int(TempSource::BaseOnly), int(g.out().src));
+    TEST_ASSERT_DOUBLE_WITHIN(0.2, 7.0, g.out().t_c);
+}
+
+// u = 0 is "no demand" even when U_MIN is set to 0; blind heating never above 30 % (hard rule 4).
+static void test_u_zero_and_limp_cap() {
+    ControlParams p;
+    p.u_min = 0.0;
+    TEST_ASSERT_FALSE(pulseTargets(p, 0.0).demand);
+    TEST_ASSERT_TRUE(pulseTargets(p, 0.05).demand);
+    p.limp_max = 0.6;
+    p.limp_min = 0.5;
+    sanitize(p);
+    TEST_ASSERT_TRUE(p.limp_max <= 0.30 + 1e-9);
+    TEST_ASSERT_TRUE(p.limp_min <= p.limp_max);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_modulator_table);
@@ -754,5 +809,8 @@ int main(int, char**) {
     RUN_TEST(test_controller_counters_survive_reboot);
     RUN_TEST(test_controller_balanced_recovery);
     RUN_TEST(test_controller_fuzz_hard_rules);
+    RUN_TEST(test_fsm_lowered_minimums_apply_next_cycle);
+    RUN_TEST(test_fusion_stuck_room_does_not_drag_offset);
+    RUN_TEST(test_u_zero_and_limp_cap);
     return UNITY_END();
 }

@@ -4,6 +4,8 @@
 //     (boot starts in lockout too).
 //   * ON_MIN applies to every automatic close; only force_close (user OFF, fault, plant off)
 //     closes earlier.
+//   * Both are latched at the transition: lowering on_min_s / off_min_s while a pulse or pause is
+//     running cannot shorten it (raising them applies at once). New values count from the next cycle.
 // Time handling: elapsed times are accumulated from wrap-safe deltas and saturate, so a
 // millis() rollover (49.7 days) or a very long state never causes a wrong decision.
 #pragma once
@@ -58,6 +60,8 @@ private:
     uint64_t open_ms_total_ = 0;       // billed time since boot
     uint32_t opens_total_ = 0;
     uint32_t next_action_ms_ = kForeverMs;
+    uint32_t latched_on_ms_ = 0;       // ON_MIN in force when the valve opened
+    uint32_t latched_off_ms_ = 0;      // OFF_MIN in force when the valve closed (or at boot)
     ValveReason reason_ = ValveReason::Boot;
     static constexpr int kHist = 16;
     uint64_t open_hist_[kHist] = {};   // uptime of the last opens (ring)

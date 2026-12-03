@@ -88,8 +88,10 @@ pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
  accendi o resetta il sensore entro 60 s. La correzione del sensore stanza è il parametro <b>room_offset_c</b>.</p>
 </details>
 <details><summary>Aggiornamento firmware</summary>
- <p class="dim">Scegli il file <b>firmware.bin</b> della base (non quello del sensore). La valvola si chiude e il
+ <p class="dim">Prima abilitalo sul termostato: <b>SISTEMA → AGGIORNA FW</b> (resta aperto 10 minuti).
+ Poi scegli il file <b>firmware.bin</b> della base (non quello del sensore). La valvola si chiude e il
  termostato riparte; pausa di 5 minuti dopo il riavvio.</p>
+ <p id="otastate" class="dim"></p>
  <input type="file" id="fw" accept=".bin" style="width:100%">
  <div class="row" style="margin-top:8px"><button id="fwbtn" onclick="update()">Aggiorna</button></div>
  <p id="fwmsg" class="dim"></p>
@@ -165,11 +167,12 @@ fw ${s.fw}  acceso da ${Math.floor(s.uptime_s/3600)}h${Math.floor(s.uptime_s%360
 function syncTime(s){ // the phone is the best clock: set it when unknown or more than 30 s off
  const now=Math.floor(Date.now()/1000);
  if(Date.now()-timeSent>60000&&(!s.time_valid||Math.abs(s.unix-now)>30)){timeSent=Date.now();cmd('time',now)}}
-function poll(){fetch('/api/status').then(r=>r.json()).then(s=>{S=s;$('conn').textContent='';render();syncTime(s)})
+function poll(){fetch('/api/status').then(r=>r.json()).then(s=>{S=s;$('conn').textContent='';render();syncTime(s);
+ $('otastate').textContent=s.ota_left_s>0?'Aggiornamento abilitato ancora per '+Math.ceil(s.ota_left_s/60)+' min':'Aggiornamento non abilitato'})
  .catch(()=>{$('conn').textContent='Termostato non raggiungibile (sei collegato al Wi-Fi TermoMade?)'})}
 function update(){const f=$('fw').files[0];if(!f){$('fwmsg').textContent='Scegli un file';return}
  const d=new FormData();d.append('fw',f,f.name);$('fwbtn').disabled=true;$('fwmsg').textContent='Invio in corso… non spegnere';
- fetch('/api/update',{method:'POST',body:d}).then(r=>r.json()).then(r=>{$('fwmsg').textContent=r.ok?'Fatto: il termostato si riavvia':'Errore: firmware precedente mantenuto'})
+ fetch('/api/update',{method:'POST',body:d}).then(r=>r.json()).then(r=>{$('fwmsg').textContent=r.ok?'Fatto: il termostato si riavvia':(r.msg.startsWith('update not enabled')?'Non abilitato: sul termostato premi SISTEMA → AGGIORNA FW':'Errore: firmware precedente mantenuto')})
  .catch(()=>{$('fwmsg').textContent='Errore di collegamento'}).finally(()=>{$('fwbtn').disabled=false})}
 function sched(){const a=mins($('sd').value),b=mins($('sn').value);if(isNaN(a)||isNaN(b)||a==b)return;cmd('sched',a,{v2:b})}
 function applyScreen(){cmd('screen',$('st').value,{v2:$('sx').value,v3:$('sm').value,v4:$('sa').value})}

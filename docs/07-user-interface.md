@@ -156,8 +156,10 @@ console `sched mon 07:00=C 23:00=N` (up to 4 slots per day), later the web page.
 - Room node: temperature, humidity, age of the last frame, signal, fusion source.
 - CYD sensor: raw, corrected, the correction, how many hours it has learned (`in uso` after 1 h of
   steady data with the screen off).
-- **ACCOPPIA SENSORE**: opens pairing for 60 s; power or reset the node within that time. The
-  first node paired becomes the room sensor (the next ones: bathroom).
+- **ACCOPPIA**: opens pairing for 60 s (button shows IN ASCOLTO); power or reset the node within
+  that time. The first node paired becomes the room sensor (the next ones: bathroom).
+- **IDENTIFICA**: the room sensor blinks its LED / OLED for 10 s, after its next report (≤ 30 s;
+  the button shows IN ATTESA... until then).
 - **DIMENTICA** †: forget all paired nodes (they must be paired again).
 - **AZZERA CORR.** †: forget the learned CYD correction (after moving the box or the sensor).
 
@@ -236,7 +238,9 @@ restores all.
 - **SALVA ADESSO**: write settings and learned state to NVS now (normally automatic).
 - **RIAVVIA** †: save and restart (valve closes, 5 min pause after boot).
 - **AZZERA APPR.** †: forget the learned duty and the CYD correction.
-- **RIPRISTINO DI FABBRICA** †: erase all settings and paired nodes, restart with defaults.
+- **AZZERA TUTTO** †: factory reset: erase all settings and paired nodes, restart with defaults.
+- **AGGIORNA FW**: allow a firmware upload from the web page for 10 minutes (the button shows the
+  minutes left; tap again to close). Uploads are refused at any other time.
 
 ### Planned screens (Phase 3)
 
@@ -279,7 +283,9 @@ Connect a phone or PC to the base's Wi-Fi (`TermoMade-XXXX`, password from `secr
 - **Aggiornamento firmware** (v0.4): upload the base's `firmware.bin` (from PlatformIO or the
   GitHub Actions artifacts). It goes to the spare slot; only a complete valid image is
   activated, then the base restarts (valve closed, 5 min pause). Nodes are still updated by USB.
-- Protection: the Wi-Fi password only (no PIN yet). Anyone on that Wi-Fi can change settings.
+- Protection: the Wi-Fi password only (no PIN yet). Anyone on that Wi-Fi can change settings,
+  but a **firmware upload is accepted only within 10 minutes of SISTEMA → AGGIORNA FW** on the
+  touch screen (or `ota` on the console): flashing needs someone at the thermostat.
 
 The page and the touch screen use the same request path into the control task, so the hard
 rules (valve pauses, setpoint limits) hold whatever the page sends.
@@ -311,6 +317,8 @@ Type `help`. Every change goes through the same validated request path as the to
 | `time YYYY-MM-DD HH:MM[:SS]` | Set the clock (local time, Europe/Rome with DST). Best time source; the node RTC follows it |
 | `sched`, `sched default`, `sched <all\|wk\|we\|mon..sun> HH:MM=C HH:MM=N ...` | Show / edit the weekly program (max 4 slots per day) |
 | `pair`, `forget-nodes` | 60 s pairing window / forget all nodes |
+| `node identify\|reboot\|forget` | Command for the room node, sent after its next report (forget also removes it from the base) |
+| `ota [off]` | Allow a firmware upload from the web page for 10 minutes (or close it) |
 | `touch on\|off`, `cal xmin xmax ymin ymax swap invx invy` | Raw touch dump, touch calibration |
 | `screen <timeout_s> [max] [min] [auto 0/1]` | Screen timeout 10–255 s, max brightness 10–255, dark-room brightness, auto-brightness |
 | `reset-learning duty\|offset\|all`, `save`, `reboot`, `factory YES` | Maintenance |

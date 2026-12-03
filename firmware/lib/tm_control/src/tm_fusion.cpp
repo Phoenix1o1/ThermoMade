@@ -88,9 +88,16 @@ const FusionOut& Fusion::update(uint32_t now_ms, bool base_disturbed) {
     out_.rh_room = out_.room_ok ? room_rh_ : -1.0;
     out_.t_base_raw = base_t_;
 
-    // offset learning (base - room), only while the room is steady and the CYD is not heating
+    // offset learning (base - room), only while the room is steady and the CYD is not heating.
+    // Not while the two disagree once the offset is known: a room sensor stuck at a warm value
+    // (slope 0, so "steady") would otherwise drag the offset after it in a few hours and the
+    // "trust the colder one" protection below would silently stop working.
     const double abs_slope = slope_c_h_ < 0 ? -slope_c_h_ : slope_c_h_;
-    if (out_.room_ok && out_.base_ok && !base_disturbed && abs_slope <= p.offset_learn_max_slope_c_h &&
+    const bool known = learned_s_ >= p.offset_min_learn_s;
+    double gap = room_t_ - (base_t_ - offset_);
+    if (gap < 0) gap = -gap;
+    const bool agree = !known || gap <= p.disagree_c;
+    if (out_.room_ok && out_.base_ok && !base_disturbed && agree && abs_slope <= p.offset_learn_max_slope_c_h &&
         dt > 0.0 && dt < 600.0) {
         const double diff = base_t_ - room_t_;
         if (learned_s_ <= 0.0) offset_ = diff;   // first eligible sample: start from the measured gap

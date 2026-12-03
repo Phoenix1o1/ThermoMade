@@ -1,5 +1,6 @@
 #include "radio.h"
 #include "node_config.h"
+#include "tm_netkey.h"
 
 // Platform layer: ESP32 (IDF esp_now.h, NVS) or ESP8266 (SDK espnow.h, EEPROM). The pairing,
 // retry and channel-scan logic below the layer is the same for both.
@@ -30,13 +31,17 @@ const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 QueueHandle_t g_rxq = nullptr;
 SemaphoreHandle_t g_txdone = nullptr;
 volatile bool g_tx_ok = false;
+uint8_t g_tx_mac[6] = {};     // destination of the send in flight
+bool g_tx_late = false;       // the last send timed out: its callback may still come
 
 // Callbacks run in the Wi-Fi task: copy and return immediately.
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
-void onSent(const esp_now_send_info_t* /*info*/, esp_now_send_status_t status) {
+void onSent(const esp_now_send_info_t* info, esp_now_send_status_t status) {
+    const uint8_t* mac = info ? info->des_addr : nullptr;
 #else
-void onSent(const uint8_t* /*mac*/, esp_now_send_status_t status) {
+void onSent(const uint8_t* mac, esp_now_send_status_t status) {
 #endif
+    if (mac && memcmp(mac, g_tx_mac, 6) != 0) return;   // not the frame we are waiting for
     g_tx_ok = (status == ESP_NOW_SEND_SUCCESS);
     if (g_txdone) xSemaphoreGive(g_txdone);
 }
@@ -82,10 +87,18 @@ bool halEnsurePeer(const uint8_t* mac) {
 void halDelPeer(const uint8_t* mac) { esp_now_del_peer(mac); }
 
 bool halSendRaw(const uint8_t* mac, const uint8_t* data, size_t len) {
+    if (g_tx_late) {   // let the late callback of the previous send arrive, and drop it
+        xSemaphoreTake(g_txdone, pdMS_TO_TICKS(100));
+        g_tx_late = false;
+    }
     xSemaphoreTake(g_txdone, 0);   // clear a stale completion
+    memcpy(g_tx_mac, mac, 6);
     g_tx_ok = false;
     if (esp_now_send(mac, data, len) != ESP_OK) return false;
-    if (xSemaphoreTake(g_txdone, pdMS_TO_TICKS(cfg::kSendTimeoutMs)) != pdTRUE) return false;
+    if (xSemaphoreTake(g_txdone, pdMS_TO_TICKS(cfg::kSendTimeoutMs)) != pdTRUE) {
+        g_tx_late = true;
+        return false;
+    }
     return g_tx_ok;
 }
 
@@ -126,6 +139,18 @@ void halClear() {
     pr.end();
 }
 
+// Boot counter: own namespace, so "forget" never resets it (the base would see old frames).
+uint32_t halBootCount() {
+    Preferences pr;
+    pr.begin("tmboot", false);
+    const uint32_t n = pr.getULong("n", 0) + 1;
+    pr.putULong("n", n);
+    pr.end();
+    return n;
+}
+
+void halOwnMac(uint8_t mac[6]) { esp_wifi_get_mac(WIFI_IF_STA, mac); }
+
 #else
 // ---------------------------------------------------------------- ESP8266
 // Callbacks run in the SDK (system) context between loop() yields: copy into a small ring and
@@ -134,8 +159,11 @@ constexpr int kRing = 4;
 RxFrame g_ring[kRing];
 volatile uint8_t g_ring_w = 0, g_ring_r = 0;
 volatile bool g_tx_done = false, g_tx_ok = false;
+uint8_t g_tx_mac[6] = {};     // destination of the send in flight
+bool g_tx_late = false;       // the last send timed out: its callback may still come
 
-void onSent(uint8_t* /*mac*/, uint8_t status) {
+void onSent(uint8_t* mac, uint8_t status) {
+    if (mac && memcmp(mac, g_tx_mac, 6) != 0) return;   // not the frame we are waiting for
     g_tx_ok = (status == 0);
     g_tx_done = true;
 }
@@ -181,11 +209,18 @@ void halDelPeer(const uint8_t* mac) {
 bool halSendRaw(const uint8_t* mac, const uint8_t* data, size_t len) {
     uint8_t m[6];
     memcpy(m, mac, 6);
+    if (g_tx_late) {   // let the late callback of the previous send arrive, and drop it
+        const uint32_t t1 = millis();
+        while (!g_tx_done && millis() - t1 < 100) delay(1);
+        g_tx_late = false;
+    }
+    memcpy(g_tx_mac, mac, 6);
     g_tx_done = false;
     g_tx_ok = false;
     if (esp_now_send(m, const_cast<uint8_t*>(data), static_cast<int>(len)) != 0) return false;
     const uint32_t t0 = millis();
     while (!g_tx_done && millis() - t0 < cfg::kSendTimeoutMs) delay(1);   // delay() lets the callback run
+    if (!g_tx_done) g_tx_late = true;
     return g_tx_done && g_tx_ok;
 }
 
@@ -211,6 +246,10 @@ struct Stored {
     uint8_t crc;
 };
 constexpr uint32_t kMagic = 0x544D4E31;   // "TMN1"
+// EEPROM.commit() rewrites the whole buffer: always open it with the same size, which also
+// holds the boot counter right after the pairing record.
+constexpr size_t kBootAddr = (sizeof(Stored) + 3) & ~static_cast<size_t>(3);
+constexpr size_t kEepromSize = kBootAddr + sizeof(uint32_t);
 
 uint8_t crcOf(const Stored& s) {
     return tmu::crc8Sensirion(reinterpret_cast<const uint8_t*>(&s), offsetof(Stored, crc));
@@ -218,7 +257,7 @@ uint8_t crcOf(const Stored& s) {
 
 void halLoad(Pairing& p) {
     Stored s;
-    EEPROM.begin(sizeof(Stored));
+    EEPROM.begin(kEepromSize);
     EEPROM.get(0, s);
     EEPROM.end();
     if (s.magic == kMagic && s.crc == crcOf(s)) p = s.p;
@@ -231,18 +270,31 @@ void halSave(const Pairing& p) {
     s.magic = kMagic;
     s.p = p;
     s.crc = crcOf(s);
-    EEPROM.begin(sizeof(Stored));
+    EEPROM.begin(kEepromSize);
     EEPROM.put(0, s);
     EEPROM.commit();
     EEPROM.end();
 }
 
-void halClear() {
-    EEPROM.begin(sizeof(Stored));
+void halClear() {   // the pairing only: the boot counter stays
+    EEPROM.begin(kEepromSize);
     for (size_t i = 0; i < sizeof(Stored); ++i) EEPROM.write(static_cast<int>(i), 0xFF);
     EEPROM.commit();
     EEPROM.end();
 }
+
+uint32_t halBootCount() {
+    EEPROM.begin(kEepromSize);
+    uint32_t n = 0;
+    EEPROM.get(kBootAddr, n);
+    n = (n == 0xFFFFFFFFu ? 0u : n) + 1u;
+    EEPROM.put(kBootAddr, n);
+    EEPROM.commit();
+    EEPROM.end();
+    return n;
+}
+
+void halOwnMac(uint8_t mac[6]) { WiFi.macAddress(mac); }
 #endif
 }  // namespace
 
@@ -253,10 +305,15 @@ bool Radio::begin() {
     if (pair_.report_s < 10) pair_.report_s = static_cast<uint8_t>(cfg::kReportDefaultS);
     if (pair_.net_id == 0) pair_.paired = false;
 
+    boot_ = halBootCount();
     if (!halInit()) {
         Serial.println("[radio] esp_now_init FAILED");
         return false;
     }
+    halOwnMac(my_mac_);
+#ifdef TM_NET_KEY_IS_DEFAULT
+    Serial.println("[radio] WARNING: default radio key - set TM_NET_KEY in include/secrets.h (base AND sensors)");
+#endif
     setChannel(pair_.paired ? pair_.channel : 1);
     ensurePeer(kBroadcast);
     if (pair_.paired) ensurePeer(pair_.base_mac);
@@ -275,46 +332,41 @@ bool Radio::receive(RxFrame& f, uint32_t wait_ms) { return halReceive(f, wait_ms
 
 bool Radio::sendToBase(const uint8_t* data, size_t len) {
     if (!pair_.paired) return false;
+    uint8_t buf[tmp::kMaxFrame];
+    if (len > sizeof buf) return false;
+    memcpy(buf, data, len);
+    const size_t n = tmp::seal(buf, len, sizeof buf, my_mac_, netKey());
+    if (!n) return false;
     for (int i = 0; i < cfg::kSendRetries; ++i) {
-        if (sendRaw(pair_.base_mac, data, len)) return true;
+        if (sendRaw(pair_.base_mac, buf, n)) return true;
         delay(15 + (halRandom() % 30));
     }
     return false;
 }
 
-bool Radio::rescan(const uint8_t* data, size_t len) {
-    if (!pair_.paired) return false;
-    for (uint8_t ch = 1; ch <= 13; ++ch) {
-        setChannel(ch);
-        if (sendRaw(pair_.base_mac, data, len)) {
-            if (ch != pair_.channel) {
-                Serial.printf("[radio] base found on channel %u (was %u)\n", ch, pair_.channel);
-                pair_.channel = ch;
-                save();
-            }
-            return true;
-        }
-    }
-    setChannel(pair_.channel);
-    return false;
-}
-
 bool Radio::helloSweep(uint8_t node_type) {
-    tmp::Hello h = {};
+    struct { tmp::Hello h; uint8_t tag[tmp::kTagLen]; } f0 = {};
+    tmp::Hello& h = f0.h;
     tmp::initHeader(h.h, tmp::kHello, 0, nextSeq());
     h.node_type = node_type;
     h.fw_major = TM_FW_MAJOR;
     h.fw_minor = TM_FW_MINOR;
+    h.nonce = halRandom();
+    const size_t hlen = tmp::seal(reinterpret_cast<uint8_t*>(&f0), sizeof h, sizeof f0, my_mac_, netKey());
     for (uint8_t ch = 1; ch <= 13; ++ch) {
         setChannel(ch);
-        sendRaw(kBroadcast, reinterpret_cast<const uint8_t*>(&h), sizeof h);
+        sendRaw(kBroadcast, reinterpret_cast<const uint8_t*>(&f0), hlen);
         RxFrame f;
         const uint32_t t0 = millis();
         while (millis() - t0 < 100) {
             if (!receive(f, 20)) continue;
             tmp::HelloAck a;
-            if (tmp::validate(f.data, f.len, 0, &a, sizeof a) != tmp::kHelloAck) continue;
+            if (tmp::unseal(f.data, f.len, f.mac, netKey(), 0, &a, sizeof a) != tmp::kHelloAck) continue;
+            if (a.nonce != h.nonce) continue;   // an answer to another (or a recorded) HELLO
             if (memcmp(a.base_mac, f.mac, 6) != 0 || a.h.net_id == 0 || a.channel < 1 || a.channel > 13) continue;
+            if (pair_.paired && memcmp(pair_.base_mac, a.base_mac, 6) != 0) halDelPeer(pair_.base_mac);
+            if (pair_.paired && a.channel != pair_.channel)
+                Serial.printf("[radio] base is on channel %u now (was %u)\n", a.channel, pair_.channel);
             pair_.paired = true;
             memcpy(pair_.base_mac, a.base_mac, 6);
             pair_.net_id = a.h.net_id;
@@ -328,7 +380,7 @@ bool Radio::helloSweep(uint8_t node_type) {
             return true;
         }
     }
-    setChannel(1);
+    setChannel(pair_.paired ? pair_.channel : 1);   // not found: keep the stored pairing
     return false;
 }
 

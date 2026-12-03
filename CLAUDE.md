@@ -37,6 +37,10 @@ v0.7 = manual LIMP level (no valid temperature: −/+ choose OFF/10/20/30 %, Hom
 Node v0.2: also on **ESP8266** — `node8266_{sht31,sht4x,dht22}` (Wemos D1 mini / NodeMCU Amica) and
 `heltec8_{sht31,sht4x,dht22}` (Heltec WiFi Kit 8 + OLED, `display.cpp`, U8g2). `radio.cpp` has an
 ESP32 and an ESP8266 platform layer (`hal*` functions) under one shared pairing/retry logic.
+**2026-11-30: protocol v2** — ESP-NOW frames signed with SipHash-2-4 (`TM_NET_KEY` in
+`secrets.h`, `include/tm_netkey.h`), node boot counter + seq against replays; base and nodes must
+be flashed together with the same key. Firmware upload only within 10 min of SISTEMA → AGGIORNA FW.
+Settings in NVS one key per item (survive updates that add parameters).
 **Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
 `TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
@@ -45,7 +49,8 @@ app (Phase 3).
 ## Hard rules (do not break in code)
 
 1. **OFF_MIN (default 300 s) is absolute.** Nothing may reopen the valve earlier: not boost, not
-   manual commands, not setpoint changes, not a reboot (boot starts in lockout).
+   manual commands, not setpoint changes, not a reboot (boot starts in lockout), not lowering
+   `off_min_s` (the FSM latches ON_MIN/OFF_MIN at each transition).
 2. **ON_MIN (default 180 s)** applies to every automatic close. Only user OFF, faults and
    plant-off may close earlier.
 3. **Only the valve FSM touches the relay pin** (GPIO 22). Relay energised = L→OPEN,

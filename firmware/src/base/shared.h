@@ -27,6 +27,7 @@ enum class ReqType : uint8_t {
     SetTouchCal,     // v[0..6] = x_min x_max y_min y_max swap invx invy
     Arrive,          // ARRIVO: back to AUTO + forced start (tmc::Controller::arrive)
     SetLimpLevel,    // d = manual duty with no valid temperature: <0 automatic, 0 valve closed, 0.1..0.3
+    SetProfile,      // i = heating profile 0 ECO, 1 BALANCED, 2 PERFORMANCE (the three recovery_* together)
 };
 struct Request {
     ReqType type = ReqType::SaveNow;
@@ -45,7 +46,26 @@ struct RoomSample {
 };
 
 // ---- time ----
-enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2 };   // Manual = phone / CLI (best)
+// SdBackup = last time saved on the SD card before a power cut: behind by the length of the cut,
+// used only until a real source answers. Values are stored (RTC memory): don't renumber.
+enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2, SdBackup = 3 };
+// Trust order: None < SdBackup < NodeRtc < Manual (phone / CLI).
+inline uint8_t timeRank(TimeSrc s) {
+    switch (s) {
+        case TimeSrc::SdBackup: return 1;
+        case TimeSrc::NodeRtc: return 2;
+        case TimeSrc::Manual: return 3;
+        default: return 0;
+    }
+}
+inline const char* timeSrcName(TimeSrc s, bool italian) {
+    switch (s) {
+        case TimeSrc::Manual: return italian ? "manuale" : "manual/phone";
+        case TimeSrc::NodeRtc: return italian ? "RTC nodo" : "node RTC";
+        case TimeSrc::SdBackup: return italian ? "da SD, circa" : "SD card, approximate";
+        default: return "-";
+    }
+}
 
 // ---- snapshot published by the control task every second ----
 struct Snapshot {
@@ -73,7 +93,7 @@ struct Snapshot {
 
 namespace shared {
 void init();
-bool postRequest(const Request& r);            // any task (waits up to 50 ms)
+bool postRequest(const Request& r, uint32_t wait_ms = 50);   // any task; web handlers pass 0 (async_tcp must not block)
 bool postRoomSample(const RoomSample& s);      // radio task (never waits)
 QueueHandle_t requestQueue();
 QueueHandle_t sampleQueue();
@@ -82,5 +102,5 @@ uint32_t requestsDropped();
 void postSchedule(const tmc::WeekSchedule& w);
 bool takeSchedule(tmc::WeekSchedule* w);       // control task
 void publish(const Snapshot& s);               // control task
-Snapshot read();                               // any task (copy)
+Snapshot read();                               // any task (copy); seq == 0: no data yet (or lock timeout)
 }  // namespace shared

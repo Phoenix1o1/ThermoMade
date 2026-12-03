@@ -1,5 +1,6 @@
 // TermoMade base — wall time without internet.
-// Sources (best last): node DS3231 (every telemetry), manual / phone (CLI now, app later).
+// Sources (best last): SD card backup (last time saved before a power cut, see logger), node
+// DS3231 (every telemetry), manual / phone (web page / CLI).
 // A worse source never overrides a better one set in the last 24 h. The validity survives
 // software resets (watchdog, OTA) through RTC memory; a power cut needs the node RTC.
 #pragma once

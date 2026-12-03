@@ -105,21 +105,28 @@ Boot order (`setup()`):
 
 Persistence (NVS, namespace `termomade`):
 
-| Blob | Content | When written |
+| Key(s) | Content | When written |
 |---|---|---|
-| `cfg` | params, schedule, mode, touch calibration, screen timeout/brightness, net id, AP channel | 10 s after the last change (debounced), on `save`, before `reboot` |
+| `p<crc32 of name>` | one double per control parameter (key = CRC-32 of the `kParams` name) | 10 s after the last change (debounced), on `save`, before `reboot`; only the values that changed |
+| `sched`, `touch` | week schedule, touch calibration (plain blobs, ignored if their size changed) | same |
+| `mode` `netid` `apch` `scr_to` `bri` `bri_min` `bri_auto` `kv` | single bytes (`kv` = 1: keyed layout in use) | same |
 | `ps` | learned duty per band (comfort / antifreeze), CYD sensor offset + learning time | every 30 min, on `save`, `reboot`, `reset-learning` |
 | `tmnodes` | paired nodes (MAC, role) | on pairing / forget |
 
-Each blob carries magic, version, size and CRC-32. A mismatch loads the defaults instead of a
-half-valid structure. **Bump `kVersion` in `settings.cpp` when the layout of `Settings` changes.**
+Settings are stored **one item per key** (since 2026-11-30), so a firmware update that adds or
+removes a parameter keeps everything else: a new parameter starts at its default, a removed one
+is ignored. The single `cfg` blob of v0.7 and older is read once at the first boot and migrated.
+`ps` carries magic, version, size and CRC-32 (a mismatch loads the defaults); **bump `kPsVersion`
+only when `tmc::PersistentState` changes**.
 
 ## Room node firmware
 
 `loop()` with the loop watchdog. Every 30 s (the base can change it): read the sensor (SHT4x:
 CRC + 3 tries + I²C bus recovery; DHT22: 2 tries), read the DS3231, send telemetry with up to 3
-retries, wait 300 ms for the ACK. 3 failed reports in a row → channel scan. Unpaired → HELLO
-sweep over channels 1–13 every 3 s; the base answers only during its 60 s pairing window. BOOT
+retries, wait 300 ms for the ACK. 3 failed reports in a row, or 10 reports without an ACK →
+HELLO sweep: the base answers a known node at any time and its HelloAck carries the real channel
+(the stored pairing is kept until a HelloAck replaces it). Unpaired → HELLO sweep over channels
+1–13 every 3 s; the base answers a new node only during its 60 s pairing window. BOOT
 held 3 s = forget pairing. The ACK carries the base's time: if it came from the phone/manual
 source and differs by more than 2 s, the node sets its DS3231.
 
