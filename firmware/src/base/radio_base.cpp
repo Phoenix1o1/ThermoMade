@@ -156,7 +156,7 @@ uint8_t timeSrcWire() {
     switch (timekeeper::source()) {
         case TimeSrc::Manual: return tmp::kTimePhone;
         case TimeSrc::NodeRtc: return tmp::kTimeNodeRtc;
-        default: return tmp::kTimeNone;
+        default: return tmp::kTimeNone;   // SD backup: approximate, never copied into a node RTC
     }
 }
 

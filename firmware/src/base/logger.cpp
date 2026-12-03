@@ -5,6 +5,8 @@
 #include <time.h>
 #include <atomic>
 #include "base_config.h"
+#include "timekeeper.h"
+#include "tm_util.h"
 
 namespace {
 
@@ -197,14 +199,74 @@ bool write(const LogItem& it) {
     return appendLine("/log/events.csv", kEventHeader, line);
 }
 
+// ---- time backup on the card ----
+// /time.txt = "TMTIME,<unix utc>\n", rewritten every minute while the clock is valid. After a
+// power cut with no node RTC and no phone, the base starts from it (behind by the length of the
+// cut) instead of not knowing the date at all; any real source replaces it at once.
+// Written to /time.tmp and renamed, so a cut while writing leaves one of the two readable.
+constexpr const char* kTimeFile = "/time.txt";
+constexpr const char* kTimeTmp = "/time.tmp";
+constexpr uint32_t kTimeSaveMs = 60000;
+
+uint32_t readTimeFile(const char* path) {
+    File f = SD.open(path, FILE_READ);
+    if (!f) return 0;
+    char buf[32] = {};
+    const size_t n = f.readBytes(buf, sizeof buf - 1);
+    f.close();
+    buf[n] = 0;
+    if (strncmp(buf, "TMTIME,", 7) != 0) return 0;
+    char* end = nullptr;
+    const unsigned long v = strtoul(buf + 7, &end, 10);
+    if (end == buf + 7 || (*end != '\n' && *end != '\r' && *end != 0)) return 0;
+    const uint32_t t = static_cast<uint32_t>(v);
+    return tmu::plausibleUnix(t) ? t : 0;
+}
+
+void restoreTime() {
+    if (timekeeper::valid()) return;   // kept across a soft reset, or already set by a node
+    const uint32_t a = readTimeFile(kTimeFile), b = readTimeFile(kTimeTmp);
+    const uint32_t t = a > b ? a : b;
+    if (!t) return;
+    if (timekeeper::offer(TimeSrc::SdBackup, t)) {
+        Serial.println("[time] restored from the SD card: approximate until the room node or the phone sets it");
+        logger::text("time restored from SD (approximate)", t);
+    }
+}
+
+bool saveTime() {
+    const uint32_t t = timekeeper::now();
+    if (!t) return true;
+    File f = SD.open(kTimeTmp, FILE_WRITE);
+    if (!f) return false;
+    char buf[32];
+    const int n = snprintf(buf, sizeof buf, "TMTIME,%lu\n", static_cast<unsigned long>(t));
+    const bool ok = f.write(reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(n)) == static_cast<size_t>(n);
+    f.close();
+    if (!ok) return false;
+    SD.remove(kTimeFile);
+    return SD.rename(kTimeTmp, kTimeFile);
+}
+
 void task(void*) {
     uint32_t last_try = millis();
+    uint32_t last_time_save = millis();
+    if (g_ok) restoreTime();
     LogItem it;
     for (;;) {
         const bool got = xQueueReceive(g_q, &it, pdMS_TO_TICKS(5000)) == pdTRUE;
         if (!g_ok && millis() - last_try >= 60000u) {
             last_try = millis();
             g_ok = mount();
+            if (g_ok) restoreTime();
+        }
+        if (g_ok && millis() - last_time_save >= kTimeSaveMs) {
+            last_time_save = millis();
+            if (!saveTime()) {
+                unmount();
+                last_try = millis();
+                continue;
+            }
         }
         if (!got || !g_ok) continue;   // no card: the line is dropped
         if (!write(it)) {

@@ -17,6 +17,11 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
 - Empty fields for sensors that are missing or invalid.
 - Without a valid clock the lines go to `/log/notime.csv` (the `uptime_s` column still orders them).
 - Each line is appended and the file closed again: a power cut loses at most one line.
+- **Time backup:** `/time.txt` (`TMTIME,<unix UTC>`) is rewritten every minute while the clock is
+  valid (via `/time.tmp` + rename). After a power cut, if the clock is not set by anything else,
+  the base starts from that time: behind by the length of the cut, shown as "da SD, circa" /
+  "SD card, approximate". The node's DS3231 or the phone replace it as soon as they answer, and it
+  is never copied into a node's RTC.
 - When the card is more than 90 % full the oldest daily files are deleted (checked once a day).
   A year of logs is ~60 MB.
 - `events.csv` above 1 MB and `notime.csv` above 4 MB become `events-old.csv` / `notime-old.csv`

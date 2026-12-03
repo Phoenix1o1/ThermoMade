@@ -88,7 +88,7 @@ void status() {
         struct tm lt;
         localtime_r(&t, &lt);
         strftime(b, sizeof b, "%Y-%m-%d %H:%M:%S", &lt);
-        Serial.printf("time   %s (%s)\n", b, s.time_src == TimeSrc::Manual ? "manual/phone" : "node RTC");
+        Serial.printf("time   %s (%s)\n", b, timeSrcName(s.time_src, false));
     } else {
         Serial.println("time   UNKNOWN (AUTO runs as Comfort; set it with 'time')");
     }

@@ -300,8 +300,7 @@ void buildStatus(const Snapshot& s, Row* r) {
     else snprintf(r[3].a, sizeof r[3].a, "nodo stanza: NON accoppiato");
     char t[24] = "NON IMPOSTATA";
     if (s.time_valid) fmtLocal(t, sizeof t, s.unix_time);
-    snprintf(r[3].b, sizeof r[3].b, "ora %s (%s)", t,
-             s.time_src == TimeSrc::Manual ? "manuale" : (s.time_src == TimeSrc::NodeRtc ? "RTC nodo" : "-"));
+    snprintf(r[3].b, sizeof r[3].b, "ora %s (%s)", t, timeSrcName(s.time_src, true));
     char up[16];
     fmtUptime(up, sizeof up, st.uptime_ms);
     snprintf(r[4].a, sizeof r[4].a, "luce %d%% (%u)  rele %s  SD %s", s.light_pct, s.light_raw, s.relay_on ? "ON" : "off",
@@ -314,7 +313,7 @@ void buildTime(const Snapshot& s, Row* r) {
     if (s.time_valid) {
         char t[24];
         fmtLocal(t, sizeof t, s.unix_time);
-        snprintf(r[0].a, sizeof r[0].a, "Ora attuale: %s (%s)", t, s.time_src == TimeSrc::Manual ? "manuale" : "RTC nodo");
+        snprintf(r[0].a, sizeof r[0].a, "Ora attuale: %s (%s)", t, timeSrcName(s.time_src, true));
     } else {
         snprintf(r[0].a, sizeof r[0].a, "Ora attuale: NON IMPOSTATA");
         r[0].col = kAccent;

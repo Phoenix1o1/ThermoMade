@@ -46,7 +46,26 @@ struct RoomSample {
 };
 
 // ---- time ----
-enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2 };   // Manual = phone / CLI (best)
+// SdBackup = last time saved on the SD card before a power cut: behind by the length of the cut,
+// used only until a real source answers. Values are stored (RTC memory): don't renumber.
+enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2, SdBackup = 3 };
+// Trust order: None < SdBackup < NodeRtc < Manual (phone / CLI).
+inline uint8_t timeRank(TimeSrc s) {
+    switch (s) {
+        case TimeSrc::SdBackup: return 1;
+        case TimeSrc::NodeRtc: return 2;
+        case TimeSrc::Manual: return 3;
+        default: return 0;
+    }
+}
+inline const char* timeSrcName(TimeSrc s, bool italian) {
+    switch (s) {
+        case TimeSrc::Manual: return italian ? "manuale" : "manual/phone";
+        case TimeSrc::NodeRtc: return italian ? "RTC nodo" : "node RTC";
+        case TimeSrc::SdBackup: return italian ? "da SD, circa" : "SD card, approximate";
+        default: return "-";
+    }
+}
 
 // ---- snapshot published by the control task every second ----
 struct Snapshot {
