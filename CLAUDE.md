@@ -41,8 +41,8 @@ ESP32 and an ESP8266 platform layer (`hal*` functions) under one shared pairing/
 `secrets.h`, `include/tm_netkey.h`), node boot counter + seq against replays; base and nodes must
 be flashed together with the same key. Firmware upload only within 10 min of SISTEMA → AGGIORNA FW.
 Settings in NVS one key per item (survive updates that add parameters).
-**Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
-`TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
+**2026-12-03: relay module is active-LOW** (optocoupler, `TM_RELAY_ACTIVE_HIGH=0`, 10 kΩ pull-UP on IN).
+**Open: D13 (neutral in the 503 box?), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
 
@@ -54,7 +54,8 @@ app (Phase 3).
 2. **ON_MIN (default 180 s)** applies to every automatic close. Only user OFF, faults and
    plant-off may close earlier.
 3. **Only the valve FSM touches the relay pin** (GPIO 22). Relay energised = L→OPEN,
-   de-energised = L→CLOSE. Hardware pull-down; safe through boot/flash/crash.
+   de-energised = L→CLOSE. Hardware pull to the inactive level (pull-UP: the module is active-LOW);
+   safe through boot/flash/crash.
 4. Total sensor loss → **LIMP** (open-loop at learned duty, capped at 0.30) by default, not OFF.
    The user may pick a manual LIMP level (OFF/10/20/30 %) on Home; it is never saved and resets
    to automatic when a sensor returns or at boot (docs/04 §6).

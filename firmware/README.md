@@ -23,7 +23,7 @@ tools/check.sh --quick   # without the firmware builds
    **Build the base and every sensor from the same `secrets.h`**: radio frames are signed with
    that key (protocol v2) and a sensor with another key is ignored, also when pairing.
 4. Check the relay module type and set `TM_RELAY_ACTIVE_HIGH` in `platformio.ini`
-   ([docs/05 "Relay module input"](../docs/05-hardware.md#relay-module-input-which-kind-decision-d18-open)).
+   ([docs/05 "Relay module input"](../docs/05-hardware.md#relay-module-input-which-kind-decision-d18)).
    Wrong flag = relay **on** when it should be off.
 
 ## 2. Tests (no hardware)

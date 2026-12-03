@@ -41,10 +41,15 @@ The old thermostat's three wires in the 503 box are therefore:
   off while the ESP32 boots, is flashed, crashes or is reset. The firmware writes the inactive
   level before it enables the output (`Relay::begin()`, first line of `setup()`).
 
-### Relay module input: which kind? (decision D18, open)
+### Relay module input: which kind? (decision D18)
 
 Relay modules come in two input types. The firmware supports both with one build flag in
 `platformio.ini`; **the flag and the pull resistor must match the module**.
+
+**Decided 2026-12-03: active-LOW.** Andrea's module has an optocoupler input and a VCC/JD-VCC
+jumper; with the active-HIGH build the relay was ON when no heat was asked and OFF when it was.
+Build flag `TM_RELAY_ACTIVE_HIGH=0`, **10 kΩ pull-UP** from IN to 3.3 V (a pull-DOWN would switch
+the relay ON while the ESP32 boots), JD-VCC jumper removed: input VCC = CYD 3.3 V, JD-VCC = 5 V.
 
 | | Active-HIGH ("high level trigger", NPN transistor input) — **recommended** | Active-LOW ("low level trigger", usually optocoupler) |
 |---|---|---|
