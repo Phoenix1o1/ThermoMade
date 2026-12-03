@@ -85,7 +85,7 @@ Pressing AUTO or GIORNO instead also ends VIA, without the forced hour.
 
 ## Hidden settings (long-press the clock 2 s)
 
-Hold the clock (top right of Home) for **2 seconds**. Eight pages; **<** and **>** in the header
+Hold the clock (top right of Home) for **2 seconds**. Nine pages; **<** and **>** in the header
 move between pages, the red **X** returns to Home (the screen timeout also returns to Home).
 Values change with **−** / **+** (hold for auto-repeat). Every change is sent to the control task,
 which checks and clamps it (same limits as the console), applies it at once and **saves it to
@@ -226,9 +226,25 @@ restores all.
 | `room_offset_c` | 0 °C | −5–5 | 0.1 | Calibration added to the room node's temperature |
 | `rh_low` / `rh_high` / `rh_hyst` | 35 / 60 / 3 % | 10–60 / low+5–95 / 0.5–10 | 1 / 1 / 0.5 | Humidity advice thresholds |
 
-### 8 SISTEMA
+### 8 SIMULAZIONE
 
-<img src="img/ui/menu_8_sistema.png" width="320"> <img src="img/ui/menu_8_sistema_conferma.png" width="320">
+<img src="img/ui/menu_8_simulazione.png" width="320"> <img src="img/ui/menu_8_simulazione_attiva.png" width="320">
+
+Bench test against a model room ([14](14-bench-test.md)). The relay works for real.
+
+- −/+ sets the REAL offset: outdoor = real room + offset (default −20 K).
+- **AVVIA REALE** / **AVVIA SINT.** start it. The synthetic outdoor is −2 °C ± 5 K, coldest at 03:00.
+- While it runs:
+  - the page shows the model (air, sensor, outdoor, radiators, power, valve, open minutes, heat, walls);
+  - the two buttons switch the ambient;
+  - **FERMA SIMULAZIONE** † stops it and restores the learned values.
+- Home shows a purple "SIMULAZIONE fuori x C" line above any alarm:
+
+<img src="img/ui/home_simulazione.png" width="320">
+
+### 9 SISTEMA
+
+<img src="img/ui/menu_9_sistema.png" width="320"> <img src="img/ui/menu_9_sistema_conferma.png" width="320">
 
 - Firmware, uptime, last reset reason; SD state, log lines lost, free memory.
 - **BOOST 60'**: valve open for 60 min (respects the 5 min pause). **STOP BOOST**: ends a boost

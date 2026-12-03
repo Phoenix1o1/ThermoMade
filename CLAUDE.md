@@ -42,6 +42,7 @@ ESP32 and an ESP8266 platform layer (`hal*` functions) under one shared pairing/
 be flashed together with the same key. Firmware upload only within 10 min of SISTEMA → AGGIORNA FW.
 Settings in NVS one key per item (survive updates that add parameters).
 **2026-12-03: relay module is active-LOW** (optocoupler, `TM_RELAY_ACTIVE_HIGH=0`, 10 kΩ pull-UP on IN).
+**2026-12-03: bench simulation** (model room on the real relay, SIMULAZIONE page 8/9, docs/14).
 **Open: D13 (neutral in the 503 box?), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
@@ -118,6 +119,9 @@ warnings, golden vectors, screen render, web page in a browser against the mock,
   web page/JSON API at 192.168.4.1 (ESPAsyncWebServer; test with `tools/web_mock/mock_server.py`).
 - UI changes: render with `tools/ui_preview/build.sh` (real UI code on the PC → `docs/img/ui/`)
   and look at the PNGs before committing.
+- Bench simulation (docs/14): `lib/tm_control/src/tm_plant.*` (`tmc::Plant`, port of the
+  `thermal_sim.py` plant, `test/test_plant`) + `src/base/sim.cpp`, driven by the real relay;
+  page SIMULAZIONE, console `sim`, logs `/log/sim-*.csv`, PC logger `tools/bench/overnight_log.py`.
 - `tools/sim/arrival_study.py`: arrival scenarios; `ForcedStart` in `thermal_sim.py` mirrors
   `Controller::arrive()` (golden-tested).
 - `src/node`: room node (SHT4x | DHT22 + DS3231).

@@ -146,7 +146,8 @@ function render(){const s=S;if(!s)return;
  if(s.limp){const u=limpShown(s);$('sp').textContent=u<=0?'OFF':Math.round(u*100)+'%'}
  else $('sp').textContent=s.heating?s.sp.toFixed(1)+'°':'--';
  $('status').textContent=statusText(s);$('status').className=s.valve?'hot':'';
- const al=alarmText(s);$('banner').style.display=al?'block':'none';$('banner').textContent=al;
+ const al=s.sim?'SIMULAZIONE (prova al banco): la temperatura è quella di una stanza finta, fuori '+s.sim.out.toFixed(1)+' °C':alarmText(s);
+ $('banner').style.display=al?'block':'none';$('banner').textContent=al;$('banner').style.background=s.sim?'#7a1f8a':'';
  $('advice').textContent=s.humidity==2?'Aria secca: umidificare':s.humidity==3?'Aria umida: arieggiare':'';
  for(let i=0;i<3;i++)$('m'+i).className=s.mode==i?'on':'';
  const arr=s.mode==3||s.mode==4;$('m3').textContent=arr?'ARRIVO':'VIA';$('m3').className=arr?'acc':'';

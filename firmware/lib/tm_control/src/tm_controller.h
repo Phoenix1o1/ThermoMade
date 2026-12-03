@@ -127,6 +127,9 @@ public:
     void setLimpLevel(double u);
     // Forget what was learned: the duty per band (back to I0) and/or the CYD sensor offset.
     void resetLearning(bool duty, bool offset);
+    // Put back what was learned (duty per band, CYD offset) from an earlier persistent(), e.g.
+    // after a bench simulation that fed the controller a model room. Counters are not touched.
+    void restoreLearned(const PersistentState& ps);
     bool paramsChanged() { bool c = params_dirty_; params_dirty_ = false; return c; }
 
     // --- sensor feed ---

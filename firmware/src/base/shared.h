@@ -28,7 +28,9 @@ enum class ReqType : uint8_t {
     Arrive,          // ARRIVO: back to AUTO + forced start (tmc::Controller::arrive)
     SetLimpLevel,    // d = manual duty with no valid temperature: <0 automatic, 0 valve closed, 0.1..0.3
     SetProfile,      // i = heating profile 0 ECO, 1 BALANCED, 2 PERFORMANCE (the three recovery_* together)
+    Sim,             // bench simulation (sim.h): i = SimCmd, d = start temperature (NaN = auto) / offset K
 };
+enum class SimCmd : int32_t { Stop = 0, StartReal, StartSynthetic, AmbientReal, AmbientSynthetic, Offset };
 struct Request {
     ReqType type = ReqType::SaveNow;
     int32_t i = 0;
@@ -67,6 +69,21 @@ inline const char* timeSrcName(TimeSrc s, bool italian) {
     }
 }
 
+// ---- bench simulation (sim.h) ----
+enum class SimAmbient : uint8_t { Real = 0, Synthetic = 1 };
+struct SimView {
+    bool active = false;
+    SimAmbient ambient = SimAmbient::Real;
+    bool fallback = false;        // REAL asked but the room node is silent: synthetic outdoor
+    float offset_k = -20.0f;      // REAL: outdoor = real room + offset
+    bool real_ok = false;         // a real room reading in the last 5 min
+    float real_c = 0.0f;
+    float air_c = 0.0f, sensor_c = 0.0f, mass_c = 0.0f, return_c = 0.0f, out_c = 0.0f, power_w = 0.0f;
+    bool valve_open = false;      // model valve (after the 30 s stroke)
+    uint32_t elapsed_s = 0, open_s = 0;
+    float heat_kwh = 0.0f;
+};
+
 // ---- snapshot published by the control task every second ----
 struct Snapshot {
     uint32_t seq = 0;
@@ -89,6 +106,7 @@ struct Snapshot {
     int8_t light_pct = -1;        // room light 0..100 % from the CYD LDR, -1 = not known yet
     uint16_t light_raw = 0;       // LDR ADC reading (higher = darker)
     const char* reset_reason = "";
+    SimView sim;                  // bench simulation state
 };
 
 namespace shared {

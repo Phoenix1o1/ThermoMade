@@ -27,9 +27,9 @@ constexpr uint16_t kBtnOn = 0x04B3;
 constexpr uint16_t kAlarm = 0xC000;
 constexpr uint16_t kHead = 0x18E3;
 
-enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kAdvanced, kSystem, kPages };
+enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kAdvanced, kSim, kSystem, kPages };
 const char* const kTitles[kPages] = {"STATO", "DATA E ORA", "TEMPERATURE", "ORARIO",
-                                     "SENSORI", "SCHERMO", "AVANZATE", "SISTEMA"};
+                                     "SENSORI", "SCHERMO", "AVANZATE", "SIMULAZIONE", "SISTEMA"};
 
 enum class Kind : uint8_t { Empty, Text, Adjust, Buttons, Big };
 
@@ -451,6 +451,48 @@ void buildAdvanced(const Snapshot& s, Row* r) {
     buttons(r[4], "< PREC", rgt);
 }
 
+// Bench simulation (sim.h): a model room driven by the real relay, for long tests on the bench.
+void buildSim(const Snapshot& s, Row* r) {
+    const SimView& v = s.sim;
+    const char* n = noteFor(kSim);
+    r[0].kind = r[1].kind = Kind::Text;
+    if (v.active) {
+        char up[16];
+        fmtUptime(up, sizeof up, static_cast<uint64_t>(v.elapsed_s) * 1000u);
+        snprintf(r[0].a, sizeof r[0].a, "Attiva da %s  ambiente %s", up,
+                 v.fallback ? "REALE->SINT." : (v.ambient == SimAmbient::Real ? "REALE" : "SINTETICO"));
+        if (n) snprintf(r[0].b, sizeof r[0].b, "%s", n);
+        else snprintf(r[0].b, sizeof r[0].b, "stanza %.2f  sensore %.2f  fuori %.1f C", static_cast<double>(v.air_c),
+                      static_cast<double>(v.sensor_c), static_cast<double>(v.out_c));
+        snprintf(r[1].a, sizeof r[1].a, "radiatori %.0f C  %.1f kW  valvola %s", static_cast<double>(v.return_c),
+                 v.power_w / 1000.0, v.valve_open ? "APERTA" : "chiusa");
+        snprintf(r[1].b, sizeof r[1].b, "aperta %lu min  calore %.1f kWh  muri %.1f C",
+                 static_cast<unsigned long>(v.open_s / 60u), static_cast<double>(v.heat_kwh), static_cast<double>(v.mass_c));
+        r[1].col = v.valve_open ? kAccent : kFg;
+    } else {
+        snprintf(r[0].a, sizeof r[0].a, "Stanza finta per i test: il rele lavora davvero");
+        if (n) snprintf(r[0].b, sizeof r[0].b, "%s", n);
+        else snprintf(r[0].b, sizeof r[0].b, "Dati appresi e registri veri restano intatti");
+        if (v.real_ok) snprintf(r[1].a, sizeof r[1].a, "Stanza vera ora: %.1f C", static_cast<double>(v.real_c));
+        else snprintf(r[1].a, sizeof r[1].a, "Stanza vera: nessun dato (ambiente sintetico)");
+        snprintf(r[1].b, sizeof r[1].b, "Valvola collegata = riscaldamento e costo veri!");
+        r[1].col = kAccent;
+    }
+    r[2].kind = Kind::Adjust;
+    snprintf(r[2].a, sizeof r[2].a, "REALE: fuori = stanza vera");
+    snprintf(r[2].b, sizeof r[2].b, "%+.0f C", static_cast<double>(v.offset_k));
+    if (v.active)
+        buttons(r[3], "AMB. REALE", "SINTETICO", static_cast<uint8_t>(v.ambient == SimAmbient::Real ? 1 : 2));
+    else buttons(r[3], "AVVIA REALE", "AVVIA SINT.");
+    if (v.active) {
+        buttons(r[4], confirmLabel(4, 0, "FERMA SIMULAZIONE"), "", confirmHot(4, 0));
+    } else {
+        r[4].kind = Kind::Text;
+        snprintf(r[4].a, sizeof r[4].a, "SINT.: fuori finto -2 C +-5, minimo alle 3");
+        snprintf(r[4].b, sizeof r[4].b, "Parte dalla stanza vera (o 20 C)");
+    }
+}
+
 void buildSystem(const Snapshot& s, Row* r) {
     char up[16];
     fmtUptime(up, sizeof up, s.st.uptime_ms);
@@ -485,6 +527,7 @@ void build(const Snapshot& s, Row* r) {
         case kSensors: buildSensors(s, r); break;
         case kScreen: buildScreen(s, r); break;
         case kAdvanced: buildAdvanced(s, r); break;
+        case kSim: buildSim(s, r); break;
         case kSystem: buildSystem(s, r); break;
         default: break;
     }
@@ -582,6 +625,22 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             if (row < 4 && adj && g_adv_off + row < kParamCount) adjustParam(s, g_adv_off + row, code);
             if (row == 4 && code == kLeft) g_adv_off = g_adv_off >= 4 ? g_adv_off - 4 : ((kParamCount - 1) / 4) * 4;
             if (row == 4 && code == kRight) g_adv_off = g_adv_off + 4 < kParamCount ? g_adv_off + 4 : 0;
+            break;
+        case kSim:
+            if (row == 2 && adj) post(ReqType::Sim, static_cast<int32_t>(SimCmd::Offset), s.sim.offset_k + code);
+            if (row == 3 && !adj) {
+                const bool left = code == kLeft;
+                if (s.sim.active) {
+                    post(ReqType::Sim, static_cast<int32_t>(left ? SimCmd::AmbientReal : SimCmd::AmbientSynthetic));
+                } else {
+                    post(ReqType::Sim, static_cast<int32_t>(left ? SimCmd::StartReal : SimCmd::StartSynthetic), NAN);
+                    note("Simulazione avviata");
+                }
+            }
+            if (row == 4 && s.sim.active && code == kLeft && confirmTap(4, 0)) {
+                post(ReqType::Sim, static_cast<int32_t>(SimCmd::Stop));
+                note("Simulazione fermata");
+            }
             break;
         case kSystem:
             if (row == 1 && code == kLeft) post(ReqType::StartBoost, 60);

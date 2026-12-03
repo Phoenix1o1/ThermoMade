@@ -108,6 +108,12 @@ void handleStatus(AsyncWebServerRequest* rq) {
     }
     o->printf("\"pairing\":%s,", s.pairing_open ? "true" : "false");
     o->printf("\"ota_left_s\":%lu,", static_cast<unsigned long>(web::updateWindowLeftS()));
+    if (s.sim.active)   // bench simulation (sim.h): the temperatures above are the model's
+        o->printf("\"sim\":{\"ambient\":%u,\"out\":%.1f,\"air\":%.2f,\"ret\":%.1f,\"power_w\":%.0f,\"open_s\":%lu,\"kwh\":%.2f,\"h\":%.2f},",
+                  s.sim.fallback ? 2u : static_cast<unsigned>(s.sim.ambient), static_cast<double>(s.sim.out_c),
+                  static_cast<double>(s.sim.air_c), static_cast<double>(s.sim.return_c), static_cast<double>(s.sim.power_w),
+                  static_cast<unsigned long>(s.sim.open_s), static_cast<double>(s.sim.heat_kwh), s.sim.elapsed_s / 3600.0);
+    else o->printf("\"sim\":null,");
     o->printf("\"fw\":\"%d.%d\",\"uptime_s\":%lu,\"reset\":\"%s\"}", TM_FW_MAJOR, TM_FW_MINOR,
               static_cast<unsigned long>(st.uptime_ms / 1000u), s.reset_reason);
     rq->send(o);

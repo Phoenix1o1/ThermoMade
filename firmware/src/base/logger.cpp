@@ -18,6 +18,11 @@ struct SampleRec {
     uint8_t src, mode, period, boost, valve, reason, limp, hum, arrival;
     int8_t rssi, light;
     bool room_ok, base_ok;
+    // bench simulation (sim.h): the line goes to /log/sim-YYYY-MM-DD.csv with these columns
+    bool sim;
+    uint8_t sim_ambient, sim_valve;
+    float sim_air, sim_mass, sim_ret, sim_out, sim_power_w, real_c, sim_heat_kwh;
+    uint32_t sim_open_s;
 };
 
 enum class Kind : uint8_t { Sample, Event, Text };
@@ -42,6 +47,11 @@ char g_last_day[16] = "";
 constexpr const char* kSampleHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
     "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct\n";
+// simulated minutes: same columns, then the model's (never mixed with the real days)
+constexpr const char* kSimHeader =
+    "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
+    "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
+    "sim_ambient,sim_air,sim_mass,sim_return,sim_out,sim_power_w,sim_valve,sim_open_s,sim_heat_kwh,real_room\n";
 constexpr const char* kEventHeader = "unix,local,uptime_s,event,a,b,x,y\n";
 
 const char* eventName(tmc::EventType t) {
@@ -158,7 +168,7 @@ bool write(const LogItem& it) {
     rotateLogs();
     char local[24];
     localStamp(it.unix, local, sizeof local);
-    char line[320];
+    char line[400];
     if (it.kind == Kind::Sample) {
         const SampleRec& s = it.s;
         char day[16] = "notime";
@@ -184,6 +194,17 @@ bool write(const LogItem& it) {
                  s.limp, s.hum, dew, s.rssi, s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s),
                  s.arrival, lp);
         char path[40];
+        if (s.sim) {
+            const size_t n = strlen(line) - 1;   // replace the newline with the model's columns
+            char rc[12];
+            fmtFloat(rc, sizeof rc, s.real_c, s.real_c > -100.0f, 2);
+            snprintf(line + n, sizeof line - n, ",%u,%.3f,%.3f,%.2f,%.2f,%.0f,%u,%lu,%.3f,%s\n", s.sim_ambient,
+                     static_cast<double>(s.sim_air), static_cast<double>(s.sim_mass), static_cast<double>(s.sim_ret),
+                     static_cast<double>(s.sim_out), static_cast<double>(s.sim_power_w), s.sim_valve,
+                     static_cast<unsigned long>(s.sim_open_s), static_cast<double>(s.sim_heat_kwh), rc);
+            snprintf(path, sizeof path, "/log/sim-%s.csv", day);
+            return appendLine(path, kSimHeader, line);
+        }
         snprintf(path, sizeof path, "/log/%s.csv", day);
         return appendLine(path, kSampleHeader, line);
     }
@@ -326,6 +347,20 @@ void sample(const Snapshot& snap) {
     s.node_age_s = snap.node_age_s;
     s.arrival = st.arrival ? 1 : 0;
     s.light = snap.light_pct;
+    const SimView& v = snap.sim;
+    s.sim = v.active;
+    if (v.active) {
+        s.sim_ambient = v.fallback ? 2 : static_cast<uint8_t>(v.ambient);   // 0 real, 1 synthetic, 2 real->synthetic
+        s.sim_air = v.air_c;
+        s.sim_mass = v.mass_c;
+        s.sim_ret = v.return_c;
+        s.sim_out = v.out_c;
+        s.sim_power_w = v.power_w;
+        s.sim_valve = v.valve_open ? 1 : 0;
+        s.sim_open_s = v.open_s;
+        s.sim_heat_kwh = v.heat_kwh;
+        s.real_c = v.real_ok ? v.real_c : -999.0f;
+    }
     post(it);
 }
 

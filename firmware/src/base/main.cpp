@@ -23,6 +23,7 @@
 #include "relay.h"
 #include "settings.h"
 #include "shared.h"
+#include "sim.h"
 #include "tm_netkey.h"
 #include "temp_local.h"
 #include "timekeeper.h"
@@ -48,6 +49,50 @@ uint32_t g_cfg_dirty_ms = 0;
 uint32_t g_persist_ms = 0;
 uint32_t g_log_ms = 0;
 uint32_t g_seq = 0;
+tmc::PersistentState g_sim_saved_ps;   // learned state when the simulation started (sim.h)
+
+// While a bench simulation runs, NVS keeps the learned state from before it: model samples must
+// not teach the real room (and a reboot during the simulation finds the real values).
+tmc::PersistentState persistentToSave() { return sim::active() ? g_sim_saved_ps : g_ctl.persistent(); }
+
+void simCommand(const Request& r, uint32_t now) {
+    char line[96];
+    switch (static_cast<SimCmd>(r.i)) {
+        case SimCmd::StartReal:
+        case SimCmd::StartSynthetic: {
+            const SimAmbient a = static_cast<SimCmd>(r.i) == SimCmd::StartReal ? SimAmbient::Real : SimAmbient::Synthetic;
+            if (!sim::active()) g_sim_saved_ps = g_ctl.persistent();
+            sim::start(a, r.d, now);
+            const SimView v = sim::view(now);
+            snprintf(line, sizeof line, "SIM start: ambient %s, room %.1f C, outdoor %.1f C",
+                     a == SimAmbient::Real ? "real" : "synthetic", static_cast<double>(v.air_c), static_cast<double>(v.out_c));
+            break;
+        }
+        case SimCmd::Stop: {
+            if (!sim::active()) return;
+            const SimView v = sim::view(now);
+            sim::stop();
+            g_ctl.restoreLearned(g_sim_saved_ps);   // forget what the model room taught
+            snprintf(line, sizeof line, "SIM stop after %.1f h: valve open %lu min, %.1f kWh (learned state restored)",
+                     v.elapsed_s / 3600.0, static_cast<unsigned long>(v.open_s / 60u), static_cast<double>(v.heat_kwh));
+            break;
+        }
+        case SimCmd::AmbientReal:
+        case SimCmd::AmbientSynthetic: {
+            const bool real = static_cast<SimCmd>(r.i) == SimCmd::AmbientReal;
+            sim::setAmbient(real ? SimAmbient::Real : SimAmbient::Synthetic);
+            snprintf(line, sizeof line, "SIM ambient %s", real ? "real" : "synthetic");
+            break;
+        }
+        case SimCmd::Offset:
+            sim::setOffset(r.d);
+            snprintf(line, sizeof line, "SIM real-ambient offset %.0f K", static_cast<double>(sim::view(now).offset_k));
+            break;
+        default: return;
+    }
+    Serial.printf("[sim] %s\n", line);
+    logger::text(line, timekeeper::now());
+}
 
 const char* resetReason(esp_reset_reason_t r) {
     switch (r) {
@@ -101,7 +146,7 @@ void saveAll() {
     g_cfg.schedule = g_ctl.schedule();
     g_cfg.mode = g_ctl.mode();
     const bool a = settings::save(g_cfg);
-    const bool b = settings::savePersistent(g_ctl.persistent());
+    const bool b = settings::savePersistent(persistentToSave());
     g_cfg_dirty = false;
     Serial.printf("[nvs] settings %s, learned state %s\n", a ? "saved" : "SAVE FAILED", b ? "saved" : "SAVE FAILED");
 }
@@ -152,7 +197,7 @@ void handleRequest(const Request& r, uint32_t now) {
         case ReqType::SaveNow: saveAll(); break;
         case ReqType::ResetLearning:
             g_ctl.resetLearning((r.i & 1) != 0, (r.i & 2) != 0);
-            settings::savePersistent(g_ctl.persistent());
+            settings::savePersistent(persistentToSave());
             logger::text((r.i & 3) == 3 ? "learning reset: all" : ((r.i & 1) ? "learning reset: duty" : "learning reset: offset"),
                          timekeeper::now());
             break;
@@ -182,6 +227,7 @@ void handleRequest(const Request& r, uint32_t now) {
             logger::text(line, timekeeper::now());
             break;
         }
+        case ReqType::Sim: simCommand(r, now); break;
         case ReqType::SetTouchCal: {
             TouchCal c;
             c.x_min = r.v[0];
@@ -221,7 +267,7 @@ Snapshot buildSnapshot(uint32_t now) {
     s.light_pct = light::pct();
     s.light_raw = light::raw();
     s.reset_reason = g_reset_str;
-    (void)now;
+    s.sim = sim::view(now);
     return s;
 }
 
@@ -253,11 +299,16 @@ void controlTask(void*) {
 
         // 2. sensors
         RoomSample rs;
-        while (xQueueReceive(shared::sampleQueue(), &rs, 0) == pdTRUE)
-            if (rs.role == tmp::kRoleRoom) g_ctl.onRoomSample(now, rs.t_c, rs.rh);
+        while (xQueueReceive(shared::sampleQueue(), &rs, 0) == pdTRUE) {
+            if (rs.role != tmp::kRoleRoom) continue;
+            sim::onRealRoom(now, rs.t_c, rs.rh);              // REAL ambient of a simulation
+            if (!sim::active()) g_ctl.onRoomSample(now, rs.t_c, rs.rh);
+        }
         bool ok = false;
         double t = 0.0;
-        if (temp_local::poll(now, &ok, &t)) g_ctl.onBaseSample(now, ok, t);
+        if (temp_local::poll(now, &ok, &t) && !sim::active()) g_ctl.onBaseSample(now, ok, t);
+        double sim_t = 0.0, sim_rh = -1.0;
+        if (sim::roomDue(now, &sim_t, &sim_rh)) g_ctl.onRoomSample(now, sim_t, sim_rh);   // the model room
 
         // 3. control step -> relay (the only place the relay is written after setup)
         tmc::ControllerInputs in;
@@ -271,6 +322,7 @@ void controlTask(void*) {
         in.base_disturbed = ui::screenOn() || since_screen < cfg::kScreenDisturbHoldMs || since_screen > 0xFFFF0000u;
         in.plant_on = true;   // central plant hours gate: not configured yet (docs/10)
         Relay::set(g_ctl.update(in));
+        sim::advance(now, Relay::isOn(), in.wall);   // the model answers to the real relay
 
         // 4. events -> console + SD
         tmc::Event ev;
@@ -283,7 +335,7 @@ void controlTask(void*) {
         if (g_cfg_dirty && now - g_cfg_dirty_ms >= cfg::kSettingsDebounceMs) saveAll();
         if (now - g_persist_ms >= cfg::kPersistEveryMs) {
             g_persist_ms = now;
-            settings::savePersistent(g_ctl.persistent());
+            settings::savePersistent(persistentToSave());
         }
 
         // 6. snapshot for UI / radio / console, log line every minute

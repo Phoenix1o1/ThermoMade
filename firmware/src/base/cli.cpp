@@ -52,6 +52,7 @@ void help() {
     Serial.println(
         "TermoMade base console\n"
         "  status | params | get <name> | set <name> <value> | ldr (light sensor pin)\n"
+        "  sim start real|synth [start C] | stop | real | synth | offset <K>   (bench simulation, docs/14)\n"
         "  mode auto|comfort|night|away|off      sp <degC>      boost <min>|off\n"
         "  arrive   (ARRIVO: back to AUTO + forced heating, see 'get arrival_force_min')\n"
         "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
@@ -129,6 +130,15 @@ void status() {
                   s.ds18b20_present ? "ok" : "MISSING", s.sd_ok ? "ok" : "no", s.pairing_open ? "OPEN" : "closed",
                   static_cast<unsigned long>(s.req_dropped), static_cast<unsigned long>(logger::dropped()),
                   static_cast<unsigned long>(ESP.getFreeHeap()), s.reset_reason);
+    const SimView& v = s.sim;
+    if (v.active)
+        Serial.printf("SIM    %.1f h, ambient %s, air %.2f sensor %.2f mass %.2f return %.1f out %.1f C, %.0f W, "
+                      "valve %s, open %lu min, %.2f kWh, real room %s%.2f\n",
+                      v.elapsed_s / 3600.0, v.fallback ? "REAL->synthetic (node silent)" : (v.ambient == SimAmbient::Real ? "real" : "synthetic"),
+                      static_cast<double>(v.air_c), static_cast<double>(v.sensor_c), static_cast<double>(v.mass_c),
+                      static_cast<double>(v.return_c), static_cast<double>(v.out_c), static_cast<double>(v.power_w),
+                      v.valve_open ? "OPEN" : "closed", static_cast<unsigned long>(v.open_s / 60u),
+                      static_cast<double>(v.heat_kwh), v.real_ok ? "" : "(stale) ", static_cast<double>(v.real_c));
 }
 
 void printParam(const tmc::ControlParams& p, int i) {
@@ -232,6 +242,26 @@ void execute(char* line) {
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { help(); return; }
     if (!strcmp(cmd, "status") || !strcmp(cmd, "s")) { status(); return; }
     if (!strcmp(cmd, "ldr")) { light::diag(); return; }
+    if (!strcmp(cmd, "sim")) {
+        args();
+        const char* a3 = strtok_r(nullptr, " ", &save);
+        double v = NAN;
+        if (a1 && !strcmp(a1, "start") && a2 && (!strcmp(a2, "real") || !strcmp(a2, "synth"))) {
+            if (a3 && !parseDouble(a3, &v)) { Serial.println("ERR start temperature"); return; }
+            post(ReqType::Sim, static_cast<int32_t>(!strcmp(a2, "real") ? SimCmd::StartReal : SimCmd::StartSynthetic), v);
+        } else if (a1 && !strcmp(a1, "stop")) {
+            post(ReqType::Sim, static_cast<int32_t>(SimCmd::Stop));
+        } else if (a1 && (!strcmp(a1, "real") || !strcmp(a1, "synth"))) {
+            post(ReqType::Sim, static_cast<int32_t>(!strcmp(a1, "real") ? SimCmd::AmbientReal : SimCmd::AmbientSynthetic));
+        } else if (a1 && !strcmp(a1, "offset") && parseDouble(a2, &v)) {
+            post(ReqType::Sim, static_cast<int32_t>(SimCmd::Offset), v);
+        } else {
+            Serial.println("ERR usage: sim start real|synth [start C] | stop | real | synth | offset <K>");
+            return;
+        }
+        Serial.println("OK");
+        return;
+    }
     if (!strcmp(cmd, "params")) {
         const tmc::ControlParams p = shared::read().cfg.params;
         for (int i = 0; i < kParamCount; ++i) printParam(p, i);

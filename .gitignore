@@ -22,3 +22,6 @@ desktop.ini
 
 # local sim output
 tools/sim/out/
+
+# overnight bench logs (tools/bench/overnight_log.py)
+bench-logs/

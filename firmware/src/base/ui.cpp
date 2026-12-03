@@ -97,6 +97,7 @@ constexpr uint16_t kBlue = 0x3D9F;
 constexpr uint16_t kBtn = 0x2945;       // dark blue-grey
 constexpr uint16_t kBtnOn = 0x04B3;     // teal
 constexpr uint16_t kAlarm = 0xC000;     // dark red
+constexpr uint16_t kSimBg = 0x780F;     // purple: bench simulation running
 
 enum BtnId : uint8_t { kNone = 0, kMinus, kPlus, kAuto, kComfort, kNight, kAway, kClock, kOff, kGraph };
 constexpr uint32_t kMenuTimeoutS = 120;   // hidden pages: more time to read and edit
@@ -257,6 +258,12 @@ void statusText(const Snapshot& s, char* out, size_t n, uint16_t* col) {
 
 void infoText(const Snapshot& s, char* out, size_t n, uint16_t* bg) {
     const uint16_t a = s.st.alarms;
+    if (s.sim.active) {   // the big temperature is the model's: say so before anything else
+        *bg = kSimBg;
+        snprintf(out, n, "SIMULAZIONE  fuori %.1f C%s", static_cast<double>(s.sim.out_c),
+                 s.sim.ambient == SimAmbient::Synthetic || s.sim.fallback ? " (sintetico)" : "");
+        return;
+    }
     *bg = kAlarm;
     if (s.st.limp) { snprintf(out, n, "Nessun sensore valido: livello manuale"); return; }
     if (a & tmc::kAlarmRoomLost) { snprintf(out, n, "Sensore stanza non risponde"); return; }

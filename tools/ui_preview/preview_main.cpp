@@ -111,6 +111,27 @@ static void fakeHistory() {
     }
 }
 
+// A bench simulation 6.5 h into an overnight run (docs/14).
+static void fakeSim() {
+    SimView& v = g_snap.sim;
+    v.active = true;
+    v.ambient = SimAmbient::Real;
+    v.offset_k = -20.0f;
+    v.real_ok = true;
+    v.real_c = 19.6f;
+    v.air_c = 19.92f;
+    v.sensor_c = 19.88f;
+    v.mass_c = 18.71f;
+    v.return_c = 41.3f;
+    v.out_c = -0.4f;
+    v.power_w = 2150.0f;
+    v.valve_open = true;
+    v.elapsed_s = 6 * 3600 + 1800;
+    v.open_s = 74 * 60;
+    v.heat_kwh = 3.62f;
+    g_snap.st.fusion.t_c = 19.88;
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) g_out = argv[1];
     baseSnapshot();
@@ -193,21 +214,35 @@ int main(int argc, char** argv) {
     // hidden settings: long-press the clock
     tap(290, 12, 2300);
     static const char* kNames[] = {"menu_1_stato", "menu_2_ora", "menu_3_temperature", "menu_4_orario",
-                                   "menu_5_sensori", "menu_6_schermo", "menu_7_avanzate", "menu_8_sistema"};
-    for (int p = 0; p < 8; ++p) {
+                                   "menu_5_sensori", "menu_6_schermo", "menu_7_avanzate", "menu_8_simulazione",
+                                   "menu_9_sistema"};
+    for (int p = 0; p < 9; ++p) {
         shot(kNames[p]);
         if (p == 6) {                 // AVANZATE: also the second list page
             tap(240, 213);
             shot("menu_7_avanzate_p2");
         }
-        if (p == 7) {                 // SISTEMA: first tap on RIAVVIA asks for confirmation
-            tap(80, 173);
-            shot("menu_8_sistema_conferma");
+        if (p == 7) {                 // SIMULAZIONE: the same page while a bench simulation runs
+            const Snapshot keep = g_snap;
+            fakeSim();
+            run(600);
+            shot("menu_8_simulazione_attiva");
+            g_snap = keep;
+            run(600);
         }
-        if (p < 7) tap(252, 16);      // ">"
+        if (p == 8) {                 // SISTEMA: first tap on RIAVVIA asks for confirmation
+            tap(80, 173);
+            shot("menu_9_sistema_conferma");
+        }
+        if (p < 8) tap(252, 16);      // ">"
     }
     tap(298, 16);                     // X: back to Home
     shot("home_after_menu");
+
+    // bench simulation running: purple banner on Home
+    fakeSim();
+    run(600);
+    shot("home_simulazione");
     printf("requests posted during the run: %zu\n", g_requests.size());
     return 0;
 }

@@ -417,6 +417,13 @@ void Controller::resetLearning(bool duty, bool offset) {
     if (offset) fusion_.resetOffset();
 }
 
+void Controller::restoreLearned(const PersistentState& ps) {
+    i_band_[0] = ps.i_comfort;
+    i_band_[1] = ps.i_away;
+    pid_.setI(learnedI(band_away_));
+    fusion_.restoreOffset(ps.base_offset, ps.offset_learned_s);
+}
+
 PersistentState Controller::persistent() const {
     PersistentState ps;
     ps.i_comfort = band_away_ ? i_band_[0] : pid_.i();

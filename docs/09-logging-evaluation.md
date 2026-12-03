@@ -16,6 +16,11 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
   from the CYD's LDR (empty until its scale is learned).
 - Empty fields for sensors that are missing or invalid.
 - Without a valid clock the lines go to `/log/notime.csv` (the `uptime_s` column still orders them).
+- During a bench simulation ([14](14-bench-test.md)) the lines go to `/log/sim-YYYY-MM-DD.csv`
+  instead. These have the same columns plus `sim_ambient` (0 real, 1 synthetic, 2 real→synthetic
+  fallback), `sim_air`, `sim_mass`, `sim_return`, `sim_out`, `sim_power_w`, `sim_valve`,
+  `sim_open_s`, `sim_heat_kwh` and `real_room` (the real node's reading). `tm_logs.py` and the
+  SD housekeeping skip them, so a test never mixes with the real history.
 - Each line is appended and the file closed again: a power cut loses at most one line.
 - **Time backup:** `/time.txt` (`TMTIME,<unix UTC>`) is rewritten every minute while the clock is
   valid (via `/time.tmp` + rename). After a power cut, if the clock is not set by anything else,
