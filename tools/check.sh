@@ -17,7 +17,7 @@ if [ $quick = 0 ]; then
   for e in base_cyd node_sht4x node_sht31 node_dht22 node8266_sht31 node8266_sht4x node8266_dht22            heltec8_sht31 heltec8_sht4x heltec8_dht22; do
     step "build $e" bash -c "pio run -e $e -t clean >/dev/null 2>&1; pio run -e $e > '$tmp/build_$e.log' 2>&1 || { tail -15 '$tmp/build_$e.log'; exit 1; }"
   done
-  step "no warnings in our code (all builds)" bash -c "! grep -hE '(src|lib/tm_)[^ ]*: warning' $tmp/build_*.log"
+  step "no warnings in our code (all builds)" bash -c "! grep -hE '(src|lib/tm_)[^ ]*: warning' $tmp/build_*.log | grep -v '.pio/libdeps/' | grep ."
 fi
 cd "$repo"
 step "golden vectors match the simulator" bash -c "cd tools/sim && python3 gen_golden.py $tmp/golden.h >/dev/null && diff -q $tmp/golden.h ../../firmware/test/test_golden/golden_data.h"

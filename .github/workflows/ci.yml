@@ -58,7 +58,7 @@ jobs:
           test ${PIPESTATUS[0]} -eq 0
       - name: No compiler warnings in our code
         working-directory: firmware
-        run: "! grep -E '(src|lib/tm_)[^ ]*: warning' build.log"
+        run: "! grep -E '(src|lib/tm_)[^ ]*: warning' build.log | grep -v '.pio/libdeps/' | grep ."
       - name: Upload firmware.bin
         if: matrix.env != 'base_cyd'
         uses: actions/upload-artifact@v4
