@@ -43,7 +43,7 @@
 | **D18** | **Relay module input: active-HIGH or active-LOW?** | Build flag `TM_RELAY_ACTIVE_HIGH` and the pull resistor must match the module ([05](05-hardware.md#relay-module-input-which-kind-decision-d18-open)) | Active-HIGH + 10 kΩ pull-down (flag = 1, as committed) |
 | D21 | Touch calibration / panel colours of this CYD | **Colours decided 2026-11-29**: `TM_LCD_BGR=0` (BGR showed red/blue swapped on the bench). Touch defaults work | Touch `cal` only if taps land off target |
 | **D23** | **Planned return ("VIA fino al …")?** Heat 18 h before arriving: arrive at ~18 °C for ~+1.8 billed hours, vs cold arrival (ARRIVO) or ~6.4 h less than heating flat out on arrival ([04 §5.1](04-control-algorithm.md#51-arrivo-arriving-at-the-cold-house-decided-2026-11-09-with-toolssimarrival_studypy)) | Comfort on arrival vs a little cost; return date must be set before leaving (no internet) | Not built; ARRIVO only |
-| D25 | LDR hole in the front of the box | Light sensing needs it (`ldr_hole`, position to verify on the real board) | Off until the position is checked |
+| D25 | LDR hole in the front of the box | Light sensing needs it; the LDR works on GPIO 34 (measured 2026-12-03) | **On** (2026-12-03), position from the STEP model, to confirm with the fit test on the 2-USB board |
 
 ## Phases
 

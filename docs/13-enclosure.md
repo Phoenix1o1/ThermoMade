@@ -72,7 +72,7 @@ live preview, **no small radii or fillets** (one large 6 mm radius on the vertic
 | Visible area | 59 × 45 mm, offset −2.5 mm in X (towards the ESP32 module) |
 | Back side | tallest part 4.7 mm (buttons). ESP32 module 25.4 × 18 × 3, antenna at the short edge with the PCB notch |
 | Connectors | side-entry JSTs on the long edge (plugs enter from below); USB/P1 on the opposite short edge from the antenna |
-| Light sensor | small part on the front, left of the display at about (−39.5, −14) from the PCB centre (`ldr_hole`, off by default) |
+| Light sensor | small part on the front, left of the display at about (−39.5, −14) from the PCB centre, i.e. centre 3.5 mm from the short edge and 11 mm from the nearer long edge (`ldr_hole`, on) |
 
 Source: `OriginalDocumentation/3-Structure_Diagram/Dimensions.png` and
 `3dModels/Havenview_CYD_CAD/*.step` in
@@ -85,7 +85,7 @@ must be checked** before enabling `usb_slot`.
 
 | File | Orientation | Notes |
 |---|---|---|
-| `stl/termomade_fit_test.stl` | as exported | **Print this first (≈ 15 min).** Lay the CYD face-down on it: the 4 holes must sit on the standoffs and the screen must fill the window evenly |
+| `stl/termomade_fit_test.stl` | as exported | **Print this first (≈ 15 min).** Lay the CYD face-down on it: the 4 holes must sit on the standoffs, the screen must fill the window evenly and the small hole must sit over the light sensor |
 | `stl/termomade_front_print.stl` | face-down | 0.2 mm layers, 3–4 perimeters. Only 1.7 mm ledges and short slot bridges |
 | `stl/termomade_base_print.stl` | plate face-down, pocket up | Small horizontal holes (lock pins, tie slots) bridge fine |
 
@@ -115,7 +115,7 @@ to let the front hang. Normal updates go over Wi-Fi (OTA).
 | `pocket_*`, `psu_*`, `relay_*`, `term_*` | see file | Your actual modules (measure them) |
 | `sensor` | `TO92` | `probe6` for a 6 mm stainless probe |
 | `usb_slot`, `usb_slot_y` | off, −9.3 | Only after checking where the USB-C sits on your board |
-| `ldr_hole`, `ldr_pos` | off | **Turn on for auto-brightness / light logging** (firmware ≥ 0.2), after checking the LDR position on the real board |
+| `ldr_hole`, `ldr_pos` | **on** (2026-12-03), (−39.5, −14) | Hole over the LDR for auto-brightness / light logging. Position from the 1-USB STEP: check it on the 2-USB board with the fit test (the hole must sit over the sensor), then adjust `ldr_pos` |
 | `part` | `assembly` | `exploded`, `section`, `front`, `base`, `*_print`, `fit_test` |
 
 ## Mains safety rules (designed in)

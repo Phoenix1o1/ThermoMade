@@ -42,7 +42,7 @@ ESP32 and an ESP8266 platform layer (`hal*` functions) under one shared pairing/
 be flashed together with the same key. Firmware upload only within 10 min of SISTEMA → AGGIORNA FW.
 Settings in NVS one key per item (survive updates that add parameters).
 **Open: D13 (neutral in the 503 box?), D18 (relay module active-HIGH/LOW →
-`TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole)**
+`TM_RELAY_ACTIVE_HIGH`), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
 

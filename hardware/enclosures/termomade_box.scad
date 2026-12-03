@@ -126,8 +126,10 @@ cyd_pilot = 2.2;
 pilot_skin = 1.2;
 
 /* [Openings] */
-// small hole in front of the CYD light sensor (position unverified)
-ldr_hole = false;
+// small hole in front of the CYD light sensor (LDR on GPIO 34, auto-brightness).
+// Position from the 1-USB STEP model: centre 3.5 mm from the short PCB edge, 11 mm from the
+// nearer long edge. Check it on the 2-USB board with the fit test (D25).
+ldr_hole = true;
 ldr_pos = [-39.5, -14];
 ldr_d = 2.5;
 // side slot for a USB plug (right wall), PCB-relative Y
