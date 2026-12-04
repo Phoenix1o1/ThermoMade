@@ -64,28 +64,33 @@ void Fusion::onBase(uint32_t now_ms, bool ok, double t_c) {
 const FusionOut& Fusion::update(uint32_t now_ms, bool base_disturbed) {
     const ControlParams& p = *p_;
     const uint32_t stale_ms = p.stale_s * 1000u;
+    // validity time: a silent sensor's last value keeps controlling until hold_ms
+    const uint32_t hold_ms = (p.hold_s > p.stale_s ? p.hold_s : p.stale_s) * 1000u;
     double dt = 0.0;
     if (have_last_update_) dt = static_cast<double>(now_ms - last_update_ms_) / 1000.0;
     have_last_update_ = true;
     last_update_ms_ = now_ms;
 
-    // Latch staleness: after 49.7 days the unsigned age would wrap and a dead sensor would look
-    // fresh again. A sensor that went stale must deliver a new sample to come back, and its
-    // median filter restarts (no old value mixed into the first new readings).
-    if (have_room_ && now_ms - room_rx_ms_ > stale_ms) {
+    // Latch loss: after 49.7 days the unsigned age would wrap and a dead sensor would look
+    // fresh again. A sensor past its validity time must deliver a new sample to come back, and
+    // its median filter restarts (no old value mixed into the first new readings).
+    if (have_room_ && now_ms - room_rx_ms_ > hold_ms) {
         have_room_ = false;
         room_med_.reset();
         slope_init_ = false;
     }
-    if (have_base_ && now_ms - base_rx_ms_ > stale_ms) {
+    if (have_base_ && now_ms - base_rx_ms_ > hold_ms) {
         have_base_ = false;
         base_med_.reset();
     }
     out_.room_age_ms = have_room_ ? now_ms - room_rx_ms_ : UINT32_MAX;
-    out_.room_ok = have_room_ && out_.room_age_ms <= stale_ms;
-    out_.base_ok = have_base_ && (now_ms - base_rx_ms_) <= stale_ms;
+    out_.base_age_ms = have_base_ ? now_ms - base_rx_ms_ : UINT32_MAX;
+    out_.room_ok = have_room_;
+    out_.base_ok = have_base_;
+    out_.room_fresh = have_room_ && out_.room_age_ms <= stale_ms;
+    out_.base_fresh = have_base_ && out_.base_age_ms <= stale_ms;
     out_.t_room = room_t_;
-    out_.rh_room = out_.room_ok ? room_rh_ : -1.0;
+    out_.rh_room = out_.room_fresh ? room_rh_ : -1.0;
     out_.t_base_raw = base_t_;
 
     // offset learning (base - room), only while the room is steady and the CYD is not heating.
@@ -97,7 +102,7 @@ const FusionOut& Fusion::update(uint32_t now_ms, bool base_disturbed) {
     double gap = room_t_ - (base_t_ - offset_);
     if (gap < 0) gap = -gap;
     const bool agree = !known || gap <= p.disagree_c;
-    if (out_.room_ok && out_.base_ok && !base_disturbed && agree && abs_slope <= p.offset_learn_max_slope_c_h &&
+    if (out_.room_fresh && out_.base_fresh && !base_disturbed && agree && abs_slope <= p.offset_learn_max_slope_c_h &&
         dt > 0.0 && dt < 600.0) {
         const double diff = base_t_ - room_t_;
         if (learned_s_ <= 0.0) offset_ = diff;   // first eligible sample: start from the measured gap
@@ -109,8 +114,8 @@ const FusionOut& Fusion::update(uint32_t now_ms, bool base_disturbed) {
     out_.offset_ready = learned_s_ >= p.offset_min_learn_s;
     out_.t_base_corr = base_t_ - offset_;
 
-    // disagreement (only meaningful once the offset is known)
-    if (out_.room_ok && out_.base_ok && out_.offset_ready) {
+    // disagreement (only meaningful once the offset is known, and between fresh readings)
+    if (out_.room_fresh && out_.base_fresh && out_.offset_ready) {
         double d = out_.t_room - out_.t_base_corr;
         if (d < 0) d = -d;
         if (d > p.disagree_c) disagree_acc_s_ += dt;
@@ -120,22 +125,35 @@ const FusionOut& Fusion::update(uint32_t now_ms, bool base_disturbed) {
     }
     out_.disagree = disagree_acc_s_ >= static_cast<double>(p.disagree_s);
 
-    if (out_.room_ok && out_.base_ok && out_.offset_ready && !out_.disagree) {
+    // Fresh sensors first; a held (silent but still valid) reading only when no fresh one exists.
+    out_.held = false;
+    const bool rf = out_.room_fresh, bf = out_.base_fresh && out_.offset_ready;
+    if (rf && bf && !out_.disagree) {
         out_.src = TempSource::Fused;
         out_.t_c = p.w_room * out_.t_room + (1.0 - p.w_room) * out_.t_base_corr;
-    } else if (out_.room_ok && out_.base_ok && out_.offset_ready) {
+    } else if (rf && bf) {
         // Disagreement: one of the two is wrong and we cannot know which. Trust the COLDER one:
         // a sensor frozen at a warm value must never hide a freezing house (worst case: some
         // extra heating until the alarm is looked at).
         const bool room_colder = out_.t_room <= out_.t_base_corr;
         out_.src = room_colder ? TempSource::RoomOnly : TempSource::BaseOnly;
         out_.t_c = room_colder ? out_.t_room : out_.t_base_corr;
-    } else if (out_.room_ok) {
+    } else if (rf) {
         out_.src = TempSource::RoomOnly;
         out_.t_c = out_.t_room;
-    } else if (out_.base_ok) {
+    } else if (out_.base_fresh && (out_.offset_ready || (!out_.room_ok && learned_s_ > 0.0))) {
+        // the CYD alone, corrected by its learned offset (partly learned only if the room node is
+        // gone for good; never with no offset at all: it reads 2-3 K warm -> LIMP is safer)
         out_.src = TempSource::BaseOnly;
         out_.t_c = out_.t_base_corr;
+    } else if (out_.room_ok) {
+        out_.src = TempSource::RoomOnly;   // held room reading (validity time)
+        out_.t_c = out_.t_room;
+        out_.held = true;
+    } else if (out_.base_ok && learned_s_ > 0.0) {
+        out_.src = TempSource::BaseOnly;
+        out_.t_c = out_.t_base_corr;
+        out_.held = true;
     } else {
         out_.src = TempSource::None;
     }

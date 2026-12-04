@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <random>
 #include "tm_controller.h"
+#include "tm_dayprofile.h"
 #include "tm_fusion.h"
 #include "tm_humidity.h"
 #include "tm_modulator.h"
@@ -211,18 +212,46 @@ static void test_fusion_stale_and_fallback() {
     f.onBase(0, true, 21.0);
     FusionOut o = f.update(0, false);
     TEST_ASSERT_EQUAL(int(TempSource::RoomOnly), int(o.src));   // offset not learned yet
-    // room node silent for > 300 s -> base only
+    // room node silent for > 300 s: alarm (not fresh), but its reading is still valid (hold_s)
+    // and preferred to a CYD sensor whose offset is not learned
     for (uint32_t t = 30000; t <= 330000; t += 30000) f.onBase(t, true, 21.0);
     o = f.update(330000, false);
+    TEST_ASSERT_FALSE(o.room_fresh);
+    TEST_ASSERT_TRUE(o.room_ok);
+    TEST_ASSERT_TRUE(o.held);
+    TEST_ASSERT_EQUAL(int(TempSource::RoomOnly), int(o.src));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, -1.0, o.rh_room);            // no humidity from an old frame
+    // past the validity time: the room is lost; an unlearned CYD offset is not trusted -> none
+    for (uint32_t t = 360000; t <= 1260000; t += 30000) f.onBase(t, true, 21.0);
+    o = f.update(1260000, false);
     TEST_ASSERT_FALSE(o.room_ok);
-    TEST_ASSERT_EQUAL(int(TempSource::BaseOnly), int(o.src));
-    // base fails 3 times and goes stale -> none
-    f.onBase(340000, false, 0);
-    f.onBase(350000, false, 0);
-    f.onBase(360000, false, 0);
-    o = f.update(700000, false);
     TEST_ASSERT_EQUAL(int(TempSource::None), int(o.src));
-    TEST_ASSERT_DOUBLE_WITHIN(1e-9, -1.0, o.rh_room);
+}
+
+// Validity time with a learned CYD offset: a fresh CYD beats a held room reading.
+static void test_fusion_hold_prefers_fresh() {
+    ControlParams p;
+    p.median3 = false;
+    Fusion f(p);
+    uint32_t t = 0;
+    for (int k = 0; k < 200; ++k, t += 30000) { f.onRoom(t, 20.0, 40.0); f.onBase(t, true, 21.0); f.update(t, false); }
+    TEST_ASSERT_TRUE(f.out().offset_ready);
+    const uint32_t last_room = t - 30000;
+    for (; t < last_room + 600000u; t += 30000) { f.onBase(t, true, 20.6); f.update(t, false); }
+    TEST_ASSERT_TRUE(f.out().room_ok);
+    TEST_ASSERT_FALSE(f.out().room_fresh);
+    TEST_ASSERT_FALSE(f.out().held);
+    TEST_ASSERT_EQUAL(int(TempSource::BaseOnly), int(f.out().src));
+    TEST_ASSERT_DOUBLE_WITHIN(0.05, 19.6, f.out().t_c);
+    // the CYD dies too: the room's held value controls until hold_s, then nothing
+    Fusion g(p);
+    g.onRoom(0, 19.0, 40.0);
+    g.update(0, false);
+    g.update(1199000, false);
+    TEST_ASSERT_TRUE(g.out().held);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 19.0, g.out().t_c);
+    g.update(1201000, false);
+    TEST_ASSERT_EQUAL(int(TempSource::None), int(g.out().src));
 }
 
 static void test_fusion_offset_learning_and_disagreement() {
@@ -612,7 +641,10 @@ static void test_fusion_stale_latches_and_colder_wins() {
     f.onRoom(t, 20.0, 40.0);
     f.update(t, false);
     TEST_ASSERT_TRUE(f.out().room_ok);
-    f.update(t + 301000u, false);                     // stale
+    f.update(t + 301000u, false);                     // stale: alarm, value still held
+    TEST_ASSERT_FALSE(f.out().room_fresh);
+    TEST_ASSERT_TRUE(f.out().room_ok);
+    f.update(t + 1201000u, false);                    // past the validity time: lost
     TEST_ASSERT_FALSE(f.out().room_ok);
     f.update(t + 0xFFFFFFF0u, false);                 // ~49.7 days later the age wraps: still lost
     TEST_ASSERT_FALSE(f.out().room_ok);
@@ -768,6 +800,138 @@ static void test_u_zero_and_limp_cap() {
     TEST_ASSERT_TRUE(p.limp_min <= p.limp_max);
 }
 
+
+// Controller on a held reading: still regulates, but the learned duty (I) does not move.
+static void test_controller_held_freezes_integral() {
+    Rig r;
+    r.c.begin(0, r.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    for (int k = 0; k < 600; ++k) r.step(19.8);
+    for (int k = 0; k < 330; ++k) r.step(19.8, /*room=*/false);   // stale after 5 min: now held
+    TEST_ASSERT_TRUE(r.c.status().held);
+    const double i0 = r.c.status().i;
+    for (int k = 0; k < 600; ++k) r.step(19.8, false);             // silent 15.5 min, within hold_s
+    TEST_ASSERT_TRUE(r.c.status().held);
+    TEST_ASSERT_TRUE(r.c.status().alarms & kAlarmRoomLost);
+    TEST_ASSERT_FALSE(r.c.status().limp);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, i0, r.c.status().i);
+    for (int k = 0; k < 300; ++k) r.step(19.8, false);             // past 20 min: LIMP
+    TEST_ASSERT_TRUE(r.c.status().limp);
+}
+
+// Open window: a 1 degC drop in a few minutes pauses the heating (ON_MIN still honoured), the
+// pause ends after window_pause_min or when the user resumes.
+static void test_controller_window_pause() {
+    Rig r;
+    r.c.begin(0, r.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    for (int k = 0; k < 1200; ++k) r.step(19.0);                   // cold: valve pulses
+    TEST_ASSERT_FALSE(r.c.status().window_open);
+    double t = 19.0;
+    bool opened_while_paused = false;
+    for (int k = 0; k < 600; ++k) { t -= 0.002; r.step(t); }       // -1.2 degC in 10 min
+    TEST_ASSERT_TRUE(r.c.status().window_open);
+    for (int k = 0; k < 10 * 60; ++k) {
+        const bool was = r.c.status().valve_open;
+        const bool o = r.step(t);
+        if (o && !was) opened_while_paused = true;
+    }
+    TEST_ASSERT_FALSE(opened_while_paused);
+    TEST_ASSERT_TRUE(r.c.status().window_open);
+    TEST_ASSERT_EQUAL(int(ValveReason::WindowOpen), int(r.c.status().reason));
+    r.c.resumeWindow();
+    r.step(t);
+    TEST_ASSERT_FALSE(r.c.status().window_open);
+    // automatic end after window_pause_min
+    Rig q;
+    q.c.begin(0, q.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    for (int k = 0; k < 300; ++k) q.step(20.0);
+    double tq = 20.0;
+    for (int k = 0; k < 300; ++k) { tq -= 0.004; q.step(tq); }
+    TEST_ASSERT_TRUE(q.c.status().window_open);
+    for (int k = 0; k < 21 * 60; ++k) q.step(tq);
+    TEST_ASSERT_FALSE(q.c.status().window_open);
+    // slow night cooling (0.2 degC / 10 min) never triggers it
+    Rig n;
+    n.c.begin(0, n.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    double tn = 21.0;
+    for (int k = 0; k < 3 * 3600; ++k) { tn -= 0.2 / 600.0; n.step(tn); TEST_ASSERT_FALSE(n.c.status().window_open); }
+}
+
+// The day profile learns a slot only after a whole normal slot, and LIMP then follows it.
+static void test_day_profile_learn_and_limp() {
+    DayProfile d;
+    for (int day = 0; day < 3; ++day)
+        for (int s = 0; s < 48 * 60; ++s) {   // one step per 30 s
+            const int slot = s / 60;
+            d.step(slot, true, slot == 12 ? 0.40 : 0.10, 20.0, 30.0);
+        }
+    double u = 0;
+    TEST_ASSERT_TRUE(d.duty(12, 3, &u));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-4, 0.40, u);
+    TEST_ASSERT_TRUE(d.duty(13, 3, &u));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-4, 0.10, u);
+    TEST_ASSERT_FALSE(d.duty(12, 5, &u));
+    TEST_ASSERT_TRUE(d.slotsKnown(3) >= 46);
+    // a slot only half watched (boot in the middle) is not learned
+    DayProfile h;
+    for (int s = 30; s < 60; ++s) h.step(0, true, 0.3, 20.0, 30.0);
+    h.step(1, true, 0.3, 20.0, 30.0);
+    TEST_ASSERT_FALSE(h.duty(0, 1, &u));
+    // garbage restored -> cleared
+    DayProfile::Data bad = d.data();
+    bad.u[5] = 7.0f;
+    DayProfile r;
+    r.restore(bad);
+    TEST_ASSERT_FALSE(r.duty(5, 1, &u));
+    TEST_ASSERT_TRUE(r.duty(12, 3, &u));
+
+    // controller: learned profile -> LIMP duty of the slot (capped at limp_max)
+    Rig c;
+    c.c.begin(0, c.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    c.c.restoreDayProfile(d.data());
+    c.now = 6u * 3600u * 1000u;                                   // 06:00 = slot 12
+    for (int k = 0; k < 25 * 60; ++k) c.step(0, false);
+    TEST_ASSERT_TRUE(c.c.status().limp);
+    TEST_ASSERT_TRUE(c.c.status().limp_profile);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.30, c.c.status().u);          // 0.40 capped (hard rule 4)
+    c.now = 13u * 3600u * 1000u;                                  // 13:00 = 0.10
+    for (int k = 0; k < 60; ++k) c.step(0, false);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.10, c.c.status().u);
+}
+
+// Steam: a fast humidity rise (cooking, shower) -> Steam advice until it falls back.
+static void test_humidity_steam() {
+    ControlParams p;
+    HumidityAdvisor h(p);
+    uint32_t t = 0;
+    for (int k = 0; k < 10; ++k, t += 60000) h.updateAt(t, 21.0, 45.0);
+    TEST_ASSERT_EQUAL(int(HumidityAdvice::Ok), int(h.advice()));
+    for (int k = 0; k < 10; ++k, t += 60000) h.updateAt(t, 21.0, 45.0 + k * 1.5);
+    TEST_ASSERT_EQUAL(int(HumidityAdvice::Steam), int(h.advice()));
+    for (int k = 0; k < 10; ++k, t += 60000) h.updateAt(t, 21.0, 52.0);
+    TEST_ASSERT_EQUAL(int(HumidityAdvice::Steam), int(h.advice()));
+    h.updateAt(t, 21.0, 47.0);
+    TEST_ASSERT_EQUAL(int(HumidityAdvice::Ok), int(h.advice()));
+    // slow drift up by the same amount over hours: no alarm
+    HumidityAdvisor s(p);
+    t = 0;
+    for (int k = 0; k < 240; ++k, t += 60000) { s.updateAt(t, 21.0, 40.0 + k * 0.05); TEST_ASSERT_TRUE(s.advice() != HumidityAdvice::Steam); }
+}
+
+// A clock set back (correction) keeps today's counters; a new day resets them.
+static void test_controller_clock_back_keeps_counters() {
+    Rig r;
+    r.now = (5u * 24u + 10u) * 3600u * 1000u;
+    r.c.begin(r.now, r.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Comfort, true);
+    for (int k = 0; k < 3600; ++k) r.step(18.0);
+    const uint32_t billed = r.c.status().billed_today_s;
+    TEST_ASSERT_TRUE(billed > 600);
+    ControllerInputs in;
+    in.now_ms = r.now + 1000;
+    in.wall = r.wall((5u * 24u - 1u) * 3600u);                   // previous day, 23:00
+    r.c.update(in);
+    TEST_ASSERT_TRUE(r.c.status().billed_today_s >= billed);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_modulator_table);
@@ -783,6 +947,12 @@ int main(int, char**) {
     RUN_TEST(test_pid_resume_after_gap);
     RUN_TEST(test_median_rejects_spike_follows_step);
     RUN_TEST(test_fusion_stale_and_fallback);
+    RUN_TEST(test_fusion_hold_prefers_fresh);
+    RUN_TEST(test_controller_held_freezes_integral);
+    RUN_TEST(test_controller_window_pause);
+    RUN_TEST(test_day_profile_learn_and_limp);
+    RUN_TEST(test_humidity_steam);
+    RUN_TEST(test_controller_clock_back_keeps_counters);
     RUN_TEST(test_fusion_offset_learning_and_disagreement);
     RUN_TEST(test_fusion_implausible_ignored);
     RUN_TEST(test_schedule_default_periods);

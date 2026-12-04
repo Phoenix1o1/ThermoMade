@@ -4,6 +4,7 @@
 // No I/O, no heap, no Arduino: unit-tested on the PC (test/) and against the simulator.
 #pragma once
 #include <cstdint>
+#include "tm_dayprofile.h"
 #include "tm_fusion.h"
 #include "tm_humidity.h"
 #include "tm_modulator.h"
@@ -12,6 +13,7 @@
 #include "tm_schedule.h"
 #include "tm_types.h"
 #include "tm_valve_fsm.h"
+#include "tm_window.h"
 
 namespace tmc {
 
@@ -37,7 +39,8 @@ struct PersistentState {
 enum class EventType : uint8_t {
     ValveOpen = 0, ValveClose, ModeChange, SetpointChange, SourceChange,
     LimpEnter, LimpExit, AlarmOn, AlarmOff, DayRollover, Boot,
-    Arrival                       // a = 1 forced start begins, 0 ends; x = temperature
+    Arrival,                      // a = 1 forced start begins, 0 ends; x = temperature
+    Window                        // a = 1 pause begins (x = drop degC, y = temperature), 0 ends (b = 1 by the user)
 };
 
 // Alarm bits (Status::alarms)
@@ -79,6 +82,11 @@ struct Status {
     bool coast = false;
     bool limp = false;
     double limp_level = -1.0;     // manual LIMP duty chosen by the user, < 0 = automatic
+    bool limp_profile = false;    // LIMP duty taken from the learned day profile
+    bool held = false;            // controlling on a held reading (sensor silent, within hold_s)
+    bool window_open = false;     // fast drop detected: heating paused
+    uint32_t window_left_s = 0;
+    int profile_slots = 0;        // half hours of the day profile known (of 48)
     bool waiting_sensors = false;
     bool valve_open = false;
     ValveReason reason = ValveReason::Boot;
@@ -126,7 +134,12 @@ public:
     // a later fault in an empty house is still protected by the automatic level.
     void setLimpLevel(double u);
     // Forget what was learned: the duty per band (back to I0) and/or the CYD sensor offset.
-    void resetLearning(bool duty, bool offset);
+    void resetLearning(bool duty, bool offset, bool profile = false);
+    // "The window is closed": end an open-window pause now.
+    void resumeWindow();
+    // Learned day profile (persisted by the firmware, like PersistentState).
+    const DayProfile& dayProfile() const { return profile_; }
+    void restoreDayProfile(const DayProfile::Data& d) { profile_.restore(d); }
     // Put back what was learned (duty per band, CYD offset) from an earlier persistent(), e.g.
     // after a bench simulation that fed the controller a model room. Counters are not touched.
     void restoreLearned(const PersistentState& ps);
@@ -134,6 +147,7 @@ public:
 
     // --- sensor feed ---
     void onRoomSample(uint32_t now_ms, double t_c, double rh) { fusion_.onRoom(now_ms, t_c + p_.room_offset_c, rh); }
+    void forgetRoom() { fusion_.forgetRoom(); }
     void onBaseSample(uint32_t now_ms, bool ok, double t_c) { fusion_.onBase(now_ms, ok, t_c); }
 
     // --- main step: returns true if the relay must be ON (valve OPEN) ---
@@ -158,7 +172,11 @@ private:
     Pid pid_;
     ValveFsm fsm_;
     HumidityAdvisor hum_;
+    WindowDetector win_;
+    DayProfile profile_;
     Status st_;
+    bool last_window_ = false;
+    bool window_by_user_ = false;
 
     Mode mode_ = Mode::Auto;
     Mode prev_mode_ = Mode::Auto;

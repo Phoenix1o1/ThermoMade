@@ -54,4 +54,32 @@ HumidityAdvice HumidityAdvisor::update(double t_c, double rh, double out_t_c, do
     return a_;
 }
 
+HumidityAdvice HumidityAdvisor::updateAt(uint32_t now_ms, double t_c, double rh) {
+    const HumidityAdvice base = update(t_c, rh);
+    if (base == HumidityAdvice::Unknown) {   // no reading: forget the history
+        ring_n_ = 0;
+        steam_ = false;
+        return a_;
+    }
+    if (!have_min_ || now_ms - last_min_ms_ >= 60000u) {
+        have_min_ = true;
+        last_min_ms_ = now_ms;
+        ring_[ring_i_] = rh;
+        ring_i_ = (ring_i_ + 1) % kRing;
+        if (ring_n_ < kRing) ++ring_n_;
+    }
+    double lo = rh;
+    for (int k = 0; k < ring_n_; ++k) lo = ring_[k] < lo ? ring_[k] : lo;
+    if (!steam_ && ring_n_ >= 3 && rh - lo >= p_->rh_steam_rise) {
+        steam_ = true;
+        steam_base_ = lo;
+        steam_since_ms_ = now_ms;
+    } else if (steam_ && (rh <= steam_base_ + p_->rh_hyst || now_ms - steam_since_ms_ >= 3600000u)) {
+        steam_ = false;
+        ring_n_ = 0;   // a fresh start: the decay itself must not look like a new rise
+    }
+    if (steam_) a_ = HumidityAdvice::Steam;
+    return a_;
+}
+
 }  // namespace tmc

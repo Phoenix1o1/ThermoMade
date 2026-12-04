@@ -17,6 +17,9 @@ public:
 
     // Forget filter state (e.g. after the sensor was lost). Keeps the learned I.
     void resetFilter() { init_ = false; dm_ = 0.0; }
+    // false = the integral is frozen (control on a held / estimated reading must not teach the
+    // learned duty). P and D still act.
+    void setIntegrate(bool on) { integrate_ = on; }
 
     double i() const { return i_; }
     void setI(double i) { i_ = clamp01(i); }
@@ -37,6 +40,7 @@ private:
     bool have_sp_ = false;
     double last_sp_ = 0.0;
     bool coast_ = false;
+    bool integrate_ = true;
     double p_term_ = 0.0, d_term_ = 0.0, u_ = 0.0;
 };
 
