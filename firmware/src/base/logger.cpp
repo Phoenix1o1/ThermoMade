@@ -18,6 +18,11 @@ struct SampleRec {
     uint8_t src, mode, period, boost, valve, reason, limp, hum, arrival;
     int8_t rssi, light;
     bool room_ok, base_ok;
+    // health and detection (fw 0.10)
+    float chip_c;
+    uint16_t cpu_mhz, node_bat_mv, node_err, node_err_total;
+    int8_t node_bat_pct;
+    uint8_t held, window, limp_profile, node_sensor_err;
     // bench simulation (sim.h): the line goes to /log/sim-YYYY-MM-DD.csv with these columns
     bool sim;
     uint8_t sim_ambient, sim_valve;
@@ -43,15 +48,21 @@ SemaphoreHandle_t g_sd_mtx = nullptr;   // the logger task and the console read-
 SPIClass g_spi(VSPI);
 volatile bool g_ok = false;
 std::atomic<uint32_t> g_dropped{0};
+std::atomic<uint32_t> g_beat_ms{0};     // logger task heartbeat (sdOk() is false if it hangs)
 char g_last_day[16] = "";
+// Files that got their header in this boot: a new firmware may add columns, so the first line
+// after a boot repeats the header (tools/analysis/tm_logs.py reads repeated headers by name).
+char g_hdr_done[4][40] = {};
 
 constexpr const char* kSampleHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
-    "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct\n";
+    "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total\n";
 // simulated minutes: same columns, then the model's (never mixed with the real days)
 constexpr const char* kSimHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
     "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total,"
     "sim_ambient,sim_air,sim_mass,sim_return,sim_out,sim_power_w,sim_valve,sim_open_s,sim_heat_kwh,real_room\n";
 constexpr const char* kEventHeader = "unix,local,uptime_s,event,a,b,x,y\n";
 
@@ -69,6 +80,7 @@ const char* eventName(tmc::EventType t) {
         case tmc::EventType::DayRollover: return "day";
         case tmc::EventType::Boot: return "boot";
         case tmc::EventType::Arrival: return "arrival";
+        case tmc::EventType::Window: return "window";
     }
     return "?";
 }
@@ -107,7 +119,19 @@ bool appendLine(const char* path, const char* header, const char* line) {
     File f = SD.open(path, FILE_APPEND);
     if (!f) return false;
     bool ok = true;
-    if (f.size() == 0 && header) ok = f.print(header) == strlen(header);
+    bool need_hdr = header && f.size() == 0;
+    if (header && !need_hdr) {   // existing file: repeat the header once per boot
+        need_hdr = true;
+        for (auto& h : g_hdr_done)
+            if (strcmp(h, path) == 0) need_hdr = false;
+    }
+    if (need_hdr) {
+        ok = f.print(header) == strlen(header);
+        bool stored = false;
+        for (auto& h : g_hdr_done)
+            if (!stored && (h[0] == 0 || strcmp(h, path) == 0)) { strncpy(h, path, sizeof h - 1); stored = true; }
+        if (!stored) { memmove(g_hdr_done[0], g_hdr_done[1], sizeof g_hdr_done - sizeof g_hdr_done[0]); strncpy(g_hdr_done[3], path, 39); }
+    }
     ok = ok && f.print(line) == strlen(line);
     f.close();
     return ok;
@@ -169,7 +193,7 @@ bool write(const LogItem& it) {
     rotateLogs();
     char local[24];
     localStamp(it.unix, local, sizeof local);
-    char line[400];
+    char line[512];
     if (it.kind == Kind::Sample) {
         const SampleRec& s = it.s;
         char day[16] = "notime";
@@ -194,6 +218,14 @@ bool write(const LogItem& it) {
                  static_cast<unsigned long>(s.billed_today_s), static_cast<unsigned long>(s.pulses_today), s.alarms,
                  s.limp, s.hum, dew, s.rssi, s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s),
                  s.arrival, lp);
+        {   // fw 0.10 columns (before the simulation's)
+            const size_t n = strlen(line) - 1;
+            char bp[8] = "", bm[8] = "";
+            if (s.node_bat_pct >= 0) snprintf(bp, sizeof bp, "%d", s.node_bat_pct);
+            if (s.node_bat_mv) snprintf(bm, sizeof bm, "%u", s.node_bat_mv);
+            snprintf(line + n, sizeof line - n, ",%u,%u,%u,%.1f,%u,%s,%s,%u,%u,%u\n", s.held, s.window, s.limp_profile,
+                     static_cast<double>(s.chip_c), s.cpu_mhz, bm, bp, s.node_sensor_err, s.node_err, s.node_err_total);
+        }
         char path[40];
         if (s.sim) {
             const size_t n = strlen(line) - 1;   // replace the newline with the model's columns
@@ -311,6 +343,7 @@ void task(void*) {
     LogItem it;
     for (;;) {
         const bool got = xQueueReceive(g_q, &it, pdMS_TO_TICKS(5000)) == pdTRUE;
+        g_beat_ms = millis();
         xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
         taskStep(got, it, &last_try, &last_time_save);
         xSemaphoreGive(g_sd_mtx);
@@ -368,6 +401,19 @@ void sample(const Snapshot& snap) {
     s.node_age_s = snap.node_age_s;
     s.arrival = st.arrival ? 1 : 0;
     s.light = snap.light_pct;
+    s.held = st.held ? 1 : 0;
+    s.window = st.window_open ? 1 : 0;
+    s.limp_profile = st.limp_profile ? 1 : 0;
+    s.chip_c = snap.chip_c;
+    s.cpu_mhz = snap.cpu_mhz;
+    s.node_bat_pct = -1;
+    if (snap.node.valid) {
+        s.node_bat_mv = snap.node.battery_mv;
+        s.node_bat_pct = snap.node.battery_pct;
+        s.node_sensor_err = snap.node.sensor_error ? 1 : 0;
+        s.node_err = snap.node.err_streak;
+        s.node_err_total = snap.node.err_total;
+    }
     const SimView& v = snap.sim;
     s.sim = v.active;
     if (v.active) {
@@ -405,7 +451,17 @@ void text(const char* line, uint32_t unix_utc) {
     post(it);
 }
 
-bool sdOk() { return g_ok; }
+// Card mounted AND the task alive (it wakes at least every 5 s; a write stuck on a dying card
+// shows up here as "SD error" instead of a silent gap in the log).
+bool sdOk() { return g_ok && (g_beat_ms == 0 || millis() - g_beat_ms < 60000u); }
+
+bool lockCard(uint32_t wait_ms) {
+    if (!g_sd_mtx || !g_ok) return false;
+    if (xSemaphoreTake(g_sd_mtx, pdMS_TO_TICKS(wait_ms)) != pdTRUE) return false;
+    if (!g_ok) { xSemaphoreGive(g_sd_mtx); return false; }
+    return true;
+}
+void unlockCard() { xSemaphoreGive(g_sd_mtx); }
 uint32_t dropped() { return g_dropped; }
 
 void list(const char* dir) {

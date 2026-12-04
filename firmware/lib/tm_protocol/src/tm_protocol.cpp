@@ -45,7 +45,7 @@ namespace {
 size_t minLength(uint8_t type) {
     switch (type) {
         case kHello: return sizeof(Hello);
-        case kHelloAck: return sizeof(HelloAck);
+        case kHelloAck: return offsetof(HelloAck, base_nonce);   // v2.0 bases send no base_nonce
         case kTelemetry: return kTelemetryFixed;
         case kAck: return sizeof(Ack);
         case kCmd: return sizeof(Cmd);
@@ -164,6 +164,15 @@ uint8_t unseal(const uint8_t* data, int len, const uint8_t sender_mac[6], const 
         diff = static_cast<uint8_t>(diff | (data[body + j] ^ static_cast<uint8_t>(t >> (8 * j))));
     if (diff) return 0;
     return validate(data, static_cast<int>(body), expect_net_id, copy, copy_size);
+}
+
+Accept checkFreshness(const Freshness& f, uint32_t boot, uint16_t seq, bool has_nonce, uint32_t nonce) {
+    if (!f.valid) return boot >= f.last_boot ? Accept::Fresh : (has_nonce && f.pending_nonce != 0 && nonce == f.pending_nonce ? Accept::Reset : Accept::Old);
+    if (boot == f.last_boot && seq == f.last_seq) return Accept::Duplicate;
+    if (isNewer(boot, seq, f.last_boot, f.last_seq)) return Accept::Fresh;
+    // older (boot counter went back): only with the nonce of the HelloAck we just sent
+    if (has_nonce && f.pending_nonce != 0 && nonce == f.pending_nonce) return Accept::Reset;
+    return Accept::Old;
 }
 
 }  // namespace tmp

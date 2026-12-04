@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <esp_idf_version.h>
 #include <esp_now.h>
+#include <esp_random.h>
 #include <esp_wifi.h>
 #include "base_config.h"
 #include "shared.h"
@@ -33,9 +34,18 @@ struct NodeEntry {
     uint32_t last_rx_ms = 0;
     bool heard = false;
     int8_t rssi = 0;
+    uint32_t pending_nonce = 0;  // base_nonce of the last HelloAck (lets a wiped node back in)
+    // health, from the last accepted telemetry
+    radio_base::NodeInfo info;
 };
 
+// v2 layout: the boot counter travels with its node (v1 kept them in two arrays that could get
+// out of step when a node in the middle was removed).
 struct StoredNodes {
+    uint8_t count;
+    struct { uint8_t mac[6]; uint8_t role; uint32_t last_boot; } n[cfg::kMaxNodes];
+};
+struct StoredNodesV1 {
     uint8_t count;
     struct { uint8_t mac[6]; uint8_t role; } n[cfg::kMaxNodes];
 };
@@ -86,21 +96,13 @@ void saveNodes() {
         if (!g_nodes[i].used) continue;
         memcpy(s.n[s.count].mac, g_nodes[i].mac, 6);
         s.n[s.count].role = g_nodes[i].role;
+        s.n[s.count].last_boot = g_nodes[i].last_boot;
         ++s.count;
     }
     portEXIT_CRITICAL(&g_mux);
     Preferences pr;
     pr.begin("tmnodes", false);
-    pr.putBytes("nodes", &s, sizeof s);
-    pr.end();
-}
-
-void saveBoots() {
-    uint32_t b[cfg::kMaxNodes] = {};
-    for (int i = 0; i < cfg::kMaxNodes; ++i) b[i] = g_nodes[i].used ? g_nodes[i].last_boot : 0;
-    Preferences pr;
-    pr.begin("tmnodes", false);
-    pr.putBytes("boots", b, sizeof b);
+    pr.putBytes("nodes2", &s, sizeof s);
     pr.end();
 }
 
@@ -108,19 +110,30 @@ void loadNodes() {
     StoredNodes s = {};
     Preferences pr;
     pr.begin("tmnodes", true);
-    const size_t n = pr.getBytes("nodes", &s, sizeof s);
+    size_t n = pr.getBytes("nodes2", &s, sizeof s);
+    if (n != sizeof s) {   // migrate v1: "nodes" + "boots" (positions as they were, best effort)
+        StoredNodesV1 v1 = {};
+        uint32_t b[cfg::kMaxNodes] = {};
+        const bool ok = pr.getBytes("nodes", &v1, sizeof v1) == sizeof v1 && v1.count <= cfg::kMaxNodes;
+        const bool okb = pr.getBytes("boots", b, sizeof b) == sizeof b;
+        if (ok) {
+            s.count = v1.count;
+            for (int i = 0; i < v1.count; ++i) {
+                memcpy(s.n[i].mac, v1.n[i].mac, 6);
+                s.n[i].role = v1.n[i].role;
+                s.n[i].last_boot = okb ? b[i] : 0;
+            }
+            n = sizeof s;
+        }
+    }
     pr.end();
     if (n != sizeof s || s.count > cfg::kMaxNodes) return;
     for (int i = 0; i < s.count; ++i) {
         g_nodes[i].used = true;
         memcpy(g_nodes[i].mac, s.n[i].mac, 6);
         g_nodes[i].role = s.n[i].role;
+        g_nodes[i].last_boot = s.n[i].last_boot;
     }
-    uint32_t b[cfg::kMaxNodes] = {};
-    pr.begin("tmnodes", true);
-    if (pr.getBytes("boots", b, sizeof b) == sizeof b)
-        for (int i = 0; i < cfg::kMaxNodes; ++i) g_nodes[i].last_boot = b[i];
-    pr.end();
 }
 
 int findNode(const uint8_t* mac) {
@@ -194,7 +207,6 @@ void removeNode(int idx) {
     g_nodes[idx] = NodeEntry{};
     portEXIT_CRITICAL(&g_mux);
     saveNodes();
-    saveBoots();
 }
 
 void handle(const RxItem& it) {
@@ -217,6 +229,8 @@ void handle(const RxItem& it) {
         f.a.channel = g_channel;
         f.a.role = g_nodes[idx].role;
         f.a.nonce = u.hello.nonce;   // the node only takes the answer to its own HELLO
+        f.a.base_nonce = esp_random() | 1u;
+        g_nodes[idx].pending_nonce = f.a.base_nonce;
         sendSealed(it.mac, &f, sizeof f.a, sizeof f);
         return;
     }
@@ -227,16 +241,28 @@ void handle(const RxItem& it) {
     const uint32_t now = millis();
     const uint32_t boot = u.tel.boot;
     const uint16_t seq = u.tel.h.seq;
-    // Freshness (replay guard): newer (boot, seq) than the last one, or the same frame again (a
-    // retransmission: ACK again, don't count twice). After a base restart the seq is unknown, so
-    // any seq of the stored boot (or a newer boot) is accepted once.
-    const bool dup = n.seq_valid && boot == n.last_boot && seq == n.last_seq;
-    const bool fresh = n.seq_valid ? tmp::isNewer(boot, seq, n.last_boot, n.last_seq) : boot >= n.last_boot;
-    if (!dup && !fresh) {
+    // Freshness (replay guard, tmp::checkFreshness): newer (boot, seq) than the last one, or the
+    // same frame again (a retransmission: ACK again, don't count twice). After a base restart the
+    // seq is unknown, so any seq of the stored boot (or a newer boot) is accepted once. A node
+    // whose boot counter went back (memory wiped) is accepted only with the nonce of our HelloAck.
+    int16_t nlo = 0, nhi = 0;
+    const bool has_nonce = tmp::findReading(u.tel, tmp::kBaseNonce, 0, &nlo) && tmp::findReading(u.tel, tmp::kBaseNonce, 1, &nhi);
+    const uint32_t nonce = static_cast<uint32_t>(static_cast<uint16_t>(nlo)) | (static_cast<uint32_t>(static_cast<uint16_t>(nhi)) << 16);
+    tmp::Freshness fr;
+    fr.valid = n.seq_valid;
+    fr.last_boot = n.last_boot;
+    fr.last_seq = n.last_seq;
+    fr.pending_nonce = n.pending_nonce;
+    const tmp::Accept acc = tmp::checkFreshness(fr, boot, seq, has_nonce, nonce);
+    if (acc == tmp::Accept::Old) {
         Serial.printf("[radio] old frame ignored (boot %lu seq %u, last %lu/%u)\n", static_cast<unsigned long>(boot),
                       seq, static_cast<unsigned long>(n.last_boot), n.last_seq);
         return;
     }
+    if (acc == tmp::Accept::Reset)
+        Serial.printf("[radio] node boot counter went back (%lu -> %lu): accepted with our HelloAck nonce\n",
+                      static_cast<unsigned long>(n.last_boot), static_cast<unsigned long>(boot));
+    const bool dup = acc == tmp::Accept::Duplicate;
     const bool new_boot = boot != n.last_boot;
     portENTER_CRITICAL(&g_mux);
     n.seq_valid = true;
@@ -245,10 +271,29 @@ void handle(const RxItem& it) {
     n.last_rx_ms = now;
     n.heard = true;
     n.rssi = it.rssi;
+    if (acc != tmp::Accept::Duplicate) n.pending_nonce = 0;
+    {   // node health for the UI, the web page and the log
+        radio_base::NodeInfo& ni = n.info;
+        int16_t v = 0;
+        ni.valid = true;
+        ni.node_type = u.tel.node_type;
+        ni.fw_major = u.tel.fw_major;
+        ni.fw_minor = u.tel.fw_minor;
+        ni.uptime_min = u.tel.uptime_min;
+        ni.boot = boot;
+        ni.sensor_error = (u.tel.status & tmp::kStSensorError) != 0;
+        ni.has_rtc = (u.tel.status & tmp::kStRtcPresent) != 0;
+        ni.low_battery = (u.tel.status & tmp::kStLowBattery) != 0;
+        ni.battery_mv = u.tel.battery_mv;
+        ni.battery_pct = tmp::findReading(u.tel, tmp::kBatteryPct, 0, &v) ? static_cast<int8_t>(v) : -1;
+        ni.err_streak = tmp::findReading(u.tel, tmp::kSensorErrors, 0, &v) ? static_cast<uint16_t>(v) : (ni.sensor_error ? 1 : 0);
+        ni.err_total = tmp::findReading(u.tel, tmp::kSensorErrors, 1, &v) ? static_cast<uint16_t>(v) : 0;
+        ni.rssi = it.rssi;
+    }
     const uint8_t cmd = n.pending_cmd;
     n.pending_cmd = 0;
     portEXIT_CRITICAL(&g_mux);
-    if (new_boot) saveBoots();                      // once per node restart
+    if (new_boot) saveNodes();                      // once per node restart (boot counter)
     ensurePeer(it.mac);
     sendAck(it.mac, n.role, boot, seq);
     if (cmd) {
@@ -317,7 +362,15 @@ bool begin(uint8_t net_id, uint8_t channel, const char* ssid, const char* pass) 
     return true;
 }
 
-void startTask() { xTaskCreatePinnedToCore(radioTask, "radio", 6144, nullptr, 4, nullptr, 0); }
+void startTask() { xTaskCreatePinnedToCore(radioTask, "radio", 8192, nullptr, 4, nullptr, 0); }
+
+void setTxPower(uint8_t quarter_dbm) {
+    if (quarter_dbm < 8) quarter_dbm = 8;
+    if (quarter_dbm > 78) quarter_dbm = 78;
+    // less RF power = less heat in the box; one flat needs little (node RSSI was -30..-50 dBm at 19.5 dBm)
+    if (esp_wifi_set_max_tx_power(static_cast<int8_t>(quarter_dbm)) == ESP_OK)
+        Serial.printf("[radio] tx power %.1f dBm\n", quarter_dbm / 4.0);
+}
 
 void openPairing() {
     g_pair_until_ms = millis() + cfg::kPairWindowMs;
@@ -330,7 +383,7 @@ bool pairingOpen() { return g_pair_open; }
 void forgetAll() { g_forget_req = true; }   // the radio task owns the node list
 
 bool sendCommand(uint8_t cmd) {
-    if (cmd < tmp::kCmdIdentify || cmd > tmp::kCmdForget) return false;
+    if (cmd < tmp::kCmdIdentify || cmd > tmp::kCmdOta) return false;
     bool any = false;
     portENTER_CRITICAL(&g_mux);
     for (auto& n : g_nodes)
@@ -359,6 +412,15 @@ bool roomPaired() { return roomNode() != nullptr; }
 int8_t roomRssi() {
     const NodeEntry* n = roomNode();
     return n ? n->rssi : 0;
+}
+
+bool roomInfo(NodeInfo* out) {
+    const NodeEntry* n = roomNode();
+    if (!n || !n->info.valid) return false;
+    portENTER_CRITICAL(&g_mux);
+    *out = n->info;
+    portEXIT_CRITICAL(&g_mux);
+    return true;
 }
 
 uint32_t roomAgeS() {

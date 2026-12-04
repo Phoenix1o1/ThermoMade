@@ -50,10 +50,28 @@ uint32_t g_persist_ms = 0;
 uint32_t g_log_ms = 0;
 uint32_t g_seq = 0;
 tmc::PersistentState g_sim_saved_ps;   // learned state when the simulation started (sim.h)
+tmc::DayProfile::Data g_sim_saved_prof;
+bool g_persist_soon = false;           // a valve close / day change: save the counters within a minute
+uint32_t g_persist_soon_ms = 0;
+uint32_t g_profile_ms = 0;
+bool g_node_err_logged = false;        // node sensor error already reported
+uint32_t g_node_boot_seen = 0;
 
-// While a bench simulation runs, NVS keeps the learned state from before it: model samples must
-// not teach the real room (and a reboot during the simulation finds the real values).
-tmc::PersistentState persistentToSave() { return sim::active() ? g_sim_saved_ps : g_ctl.persistent(); }
+// While a bench simulation runs, NVS keeps the LEARNED state from before it: model samples must
+// not teach the real room (and a reboot during the simulation finds the real values). The billed
+// counters are live, though: the relay is real, so its time is real (bench run 1 lost 2 h of
+// counters because the whole frozen state was saved).
+tmc::PersistentState persistentToSave() {
+    tmc::PersistentState ps = g_ctl.persistent();
+    if (sim::active()) {
+        ps.i_comfort = g_sim_saved_ps.i_comfort;
+        ps.i_away = g_sim_saved_ps.i_away;
+        ps.base_offset = g_sim_saved_ps.base_offset;
+        ps.offset_learned_s = g_sim_saved_ps.offset_learned_s;
+    }
+    return ps;
+}
+const tmc::DayProfile::Data& profileToSave() { return sim::active() ? g_sim_saved_prof : g_ctl.dayProfile().data(); }
 
 void simCommand(const Request& r, uint32_t now) {
     char line[96];
@@ -61,7 +79,11 @@ void simCommand(const Request& r, uint32_t now) {
         case SimCmd::StartReal:
         case SimCmd::StartSynthetic: {
             const SimAmbient a = static_cast<SimCmd>(r.i) == SimCmd::StartReal ? SimAmbient::Real : SimAmbient::Synthetic;
-            if (!sim::active()) g_sim_saved_ps = g_ctl.persistent();
+            if (!sim::active()) {
+                g_sim_saved_ps = g_ctl.persistent();
+                g_sim_saved_prof = g_ctl.dayProfile().data();
+            }
+            g_ctl.forgetRoom();   // the model takes over from its own first sample
             sim::start(a, r.d, now);
             const SimView v = sim::view(now);
             snprintf(line, sizeof line, "SIM start: ambient %s, room %.1f C, outdoor %.1f C",
@@ -73,6 +95,8 @@ void simCommand(const Request& r, uint32_t now) {
             const SimView v = sim::view(now);
             sim::stop();
             g_ctl.restoreLearned(g_sim_saved_ps);   // forget what the model room taught
+            g_ctl.restoreDayProfile(g_sim_saved_prof);
+            g_ctl.forgetRoom();                     // no model reading may steer the real valve
             snprintf(line, sizeof line, "SIM stop after %.1f h: valve open %lu min, %.1f kWh (learned state restored)",
                      v.elapsed_s / 3600.0, static_cast<unsigned long>(v.open_s / 60u), static_cast<double>(v.heat_kwh));
             break;
@@ -124,6 +148,7 @@ const char* eventName(tmc::EventType t) {
         case tmc::EventType::DayRollover: return "day";
         case tmc::EventType::Boot: return "boot";
         case tmc::EventType::Arrival: return "arrival";
+        case tmc::EventType::Window: return "window";
     }
     return "?";
 }
@@ -147,8 +172,10 @@ void saveAll() {
     g_cfg.mode = g_ctl.mode();
     const bool a = settings::save(g_cfg);
     const bool b = settings::savePersistent(persistentToSave());
+    const bool c = settings::saveProfile(profileToSave());
     g_cfg_dirty = false;
-    Serial.printf("[nvs] settings %s, learned state %s\n", a ? "saved" : "SAVE FAILED", b ? "saved" : "SAVE FAILED");
+    Serial.printf("[nvs] settings %s, learned state %s, day profile %s\n", a ? "saved" : "SAVE FAILED",
+                  b ? "saved" : "SAVE FAILED", c ? "saved" : "SAVE FAILED");
 }
 
 [[noreturn]] void restart(const char* why) {
@@ -195,12 +222,21 @@ void handleRequest(const Request& r, uint32_t now) {
             }
             break;
         case ReqType::SaveNow: saveAll(); break;
-        case ReqType::ResetLearning:
-            g_ctl.resetLearning((r.i & 1) != 0, (r.i & 2) != 0);
+        case ReqType::ResetLearning: {
+            const bool duty = (r.i & 1) != 0, off = (r.i & 2) != 0, prof = (r.i & 4) != 0;
+            g_ctl.resetLearning(duty, off, prof);
+            if (sim::active()) {   // also forget it in the state that comes back at 'sim stop'
+                if (duty) g_sim_saved_ps.i_comfort = g_sim_saved_ps.i_away = -1.0;
+                if (off) g_sim_saved_ps.base_offset = g_sim_saved_ps.offset_learned_s = 0.0;
+                if (prof) g_sim_saved_prof = tmc::DayProfile().data();
+            }
             settings::savePersistent(persistentToSave());
-            logger::text((r.i & 3) == 3 ? "learning reset: all" : ((r.i & 1) ? "learning reset: duty" : "learning reset: offset"),
-                         timekeeper::now());
+            settings::saveProfile(profileToSave());
+            char line[64];
+            snprintf(line, sizeof line, "learning reset:%s%s%s", duty ? " duty" : "", off ? " offset" : "", prof ? " profile" : "");
+            logger::text(line, timekeeper::now());
             break;
+        }
         case ReqType::Reboot:
             saveAll();
             restart("reboot requested");
@@ -228,6 +264,28 @@ void handleRequest(const Request& r, uint32_t now) {
             break;
         }
         case ReqType::Sim: simCommand(r, now); break;
+        case ReqType::ResumeWindow:
+            g_ctl.resumeWindow();
+            logger::text("window pause ended by the user", timekeeper::now());
+            break;
+        case ReqType::SetLed:
+            if (r.v[0] >= 0) g_cfg.led.enabled = r.v[0] ? 1 : 0;
+            if (r.v[1] >= 1 && r.v[1] <= 255) g_cfg.led.bright = static_cast<uint8_t>(r.v[1]);
+            if (r.v[2] >= 400 && r.v[2] <= 10000) g_cfg.led.period_ms = static_cast<uint16_t>(r.v[2]);
+            if (r.v[3] >= 100 && r.v[3] <= 10000) g_cfg.led.pulse_ms = static_cast<uint16_t>(r.v[3]);
+            if (r.v[4] >= 0) g_cfg.led.idle = r.v[4] ? 1 : 0;
+            if (r.v[5] >= 0) g_cfg.led.night_dim = r.v[5] ? 1 : 0;
+            if (g_cfg.led.pulse_ms > g_cfg.led.period_ms) g_cfg.led.pulse_ms = g_cfg.led.period_ms;
+            markDirty(now);
+            break;
+        case ReqType::SetPower:
+            if (r.v[0] >= 0) g_cfg.eco_cpu = r.v[0] ? 1 : 0;
+            if (r.v[1] >= 8 && r.v[1] <= 78) {
+                g_cfg.wifi_tx_qdbm = static_cast<uint8_t>(r.v[1]);
+                radio_base::setTxPower(g_cfg.wifi_tx_qdbm);
+            }
+            markDirty(now);
+            break;
         case ReqType::SetTouchCal: {
             TouchCal c;
             c.x_min = r.v[0];
@@ -268,6 +326,9 @@ Snapshot buildSnapshot(uint32_t now) {
     s.light_raw = light::raw();
     s.reset_reason = g_reset_str;
     s.sim = sim::view(now);
+    radio_base::roomInfo(&s.node);
+    s.chip_c = temperatureRead();
+    s.cpu_mhz = static_cast<uint16_t>(getCpuFrequencyMhz());
     return s;
 }
 
@@ -329,18 +390,45 @@ void controlTask(void*) {
         while (g_ctl.popEvent(ev)) {
             printEvent(ev);
             logger::event(ev, timekeeper::now());
+            // billed time must survive a power cut: save the counters soon after every close
+            if (ev.type == tmc::EventType::ValveClose || ev.type == tmc::EventType::DayRollover) {
+                if (!g_persist_soon) g_persist_soon_ms = now;
+                g_persist_soon = true;
+            }
         }
 
         // 5. persistence
         if (g_cfg_dirty && now - g_cfg_dirty_ms >= cfg::kSettingsDebounceMs) saveAll();
-        if (now - g_persist_ms >= cfg::kPersistEveryMs) {
+        if (now - g_persist_ms >= cfg::kPersistEveryMs || (g_persist_soon && now - g_persist_soon_ms >= cfg::kPersistSoonMs)) {
             g_persist_ms = now;
+            g_persist_soon = false;
             settings::savePersistent(persistentToSave());
+        }
+        if (now - g_profile_ms >= cfg::kProfileSaveMs) {   // the profile changes once per half hour
+            g_profile_ms = now;
+            settings::saveProfile(profileToSave());
         }
 
         // 6. snapshot for UI / radio / console, log line every minute
         const Snapshot snap = buildSnapshot(now);
         shared::publish(snap);
+        // room node health in the event log (also during a simulation: run 1 missed a 16 h outage)
+        if (snap.node.valid) {
+            const bool err = snap.node.sensor_error;
+            if (err != g_node_err_logged) {
+                g_node_err_logged = err;
+                logger::text(err ? "room node: SENSOR ERROR (frames arrive without a reading)" : "room node: sensor ok again",
+                             timekeeper::now());
+                Serial.printf("[node] sensor %s\n", err ? "ERROR" : "ok again");
+            }
+            if (g_node_boot_seen != 0 && snap.node.boot != g_node_boot_seen) {
+                char line[64];
+                snprintf(line, sizeof line, "room node restarted (boot %lu, fw %u.%u)", static_cast<unsigned long>(snap.node.boot),
+                         snap.node.fw_major, snap.node.fw_minor);
+                logger::text(line, timekeeper::now());
+            }
+            g_node_boot_seen = snap.node.boot;
+        }
         history::tick(now, snap.st.fusion.src != tmc::TempSource::None, snap.st.fusion.t_c, snap.st.heating_enabled,
                       snap.st.sp, snap.st.valve_open);
         if (now - g_log_ms >= cfg::kLogEveryMs) {
@@ -378,6 +466,8 @@ void setup() {
         ps = tmc::PersistentState{};
         Serial.println("[nvs] no learned state: starting from I0");
     }
+    tmc::DayProfile::Data prof;
+    const bool have_prof = settings::loadProfile(&prof);
     timekeeper::begin();
 
     ui::begin(g_cfg);
@@ -401,6 +491,7 @@ void setup() {
     Serial.println("[radio] WARNING: default radio key - set TM_NET_KEY in include/secrets.h (base AND sensors)");
 #endif
     radio_base::begin(g_cfg.net_id, g_cfg.ap_channel, ssid, TM_AP_PASS);
+    radio_base::setTxPower(g_cfg.wifi_tx_qdbm);
     web::begin();
 
     logger::begin();
@@ -410,9 +501,11 @@ void setup() {
 
     // controller: starts in lockout (OFF_MIN from now) whatever the reset reason
     g_ctl.begin(millis(), g_cfg.params, g_cfg.schedule, ps, g_cfg.mode, /*start_unlocked=*/false);
+    if (have_prof) g_ctl.restoreDayProfile(prof);
+    Serial.printf("[profile] day profile: %d of 48 half hours known\n", g_ctl.dayProfile().slotsKnown(g_cfg.params.profile_min_days));
     g_cfg.params = g_ctl.params();
     g_cfg.schedule = g_ctl.schedule();
-    g_persist_ms = g_log_ms = millis();
+    g_persist_ms = g_log_ms = g_profile_ms = millis();
     shared::publish(buildSnapshot(millis()));
 
     setupWatchdog();

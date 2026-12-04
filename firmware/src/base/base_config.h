@@ -3,7 +3,7 @@
 #include <cstdint>
 
 #define TM_FW_MAJOR 0
-#define TM_FW_MINOR 9
+#define TM_FW_MINOR 10
 
 #ifndef TM_RELAY_ACTIVE_HIGH
 #error "Set -D TM_RELAY_ACTIVE_HIGH=1 (active-HIGH module) or 0 (active-LOW module) in platformio.ini"
@@ -28,7 +28,9 @@ constexpr int kPinLedR = 4, kPinLedG = 16, kPinLedB = 17;   // RGB LED on the ba
 constexpr uint32_t kControlPeriodMs = 1000;
 constexpr uint32_t kTaskWdtMs = 10000;          // control task must check in every 10 s
 constexpr uint32_t kDs18b20PeriodMs = 30000;
-constexpr uint32_t kPersistEveryMs = 30u * 60u * 1000u;   // learned I + offset
+constexpr uint32_t kPersistEveryMs = 30u * 60u * 1000u;   // learned I + offset + counters
+constexpr uint32_t kPersistSoonMs = 60u * 1000u;          // counters again within 1 min of a valve close
+constexpr uint32_t kProfileSaveMs = 60u * 60u * 1000u;    // learned day profile
 constexpr uint32_t kSettingsDebounceMs = 10000;
 constexpr uint32_t kLogEveryMs = 60000;
 constexpr uint32_t kPairWindowMs = 60000;
