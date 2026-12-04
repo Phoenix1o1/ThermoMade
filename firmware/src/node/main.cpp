@@ -1,15 +1,19 @@
 // TermoMade room node: reads the room climate every 30 s and reports it to the base over ESP-NOW.
 // Optional DS3231 keeps the system clock across power cuts (the house has no internet).
-// Reliability: loop watchdog, sensor retries + I2C bus recovery, MAC-level retries, channel
-// re-scan, plausibility checks, pairing stored in NVS, nothing blocks longer than ~2 s.
+// Reliability: loop watchdog, sensor retries + I2C bus recovery with escalating resets (and a
+// restart after 10 min without a reading), MAC-level retries, channel re-scan, plausibility
+// checks, pairing stored in NVS, nothing blocks longer than ~2 s (except a requested OTA).
+// Health in every report: sensor error counters, battery (battery.h), firmware version.
 #include "tm_deadline.h"
 #include <Arduino.h>
 #include <Wire.h>
 #if defined(ESP32)
 #include <esp_system.h>
 #endif
+#include "battery.h"
 #include "display.h"
 #include "node_config.h"
+#include "ota.h"
 #include "radio.h"
 #include "sensors.h"
 #include "tm_netkey.h"
@@ -33,6 +37,7 @@ uint32_t g_reports = 0, g_acked = 0;
 ClimateReading g_last;
 uint32_t g_last_read_ms = 0;
 bool g_have_read = false;
+bool g_ota_pending = false;   // kCmdOta received: run it from loop(), not from the frame handler
 
 // Read the climate sensor (every report, and every 30 s while unpaired so the OLED shows it).
 void measure() {
@@ -97,6 +102,7 @@ void handleFrame(const RxFrame& f) {
         if (u.ack.echo_boot != g_radio.boot() || u.ack.h.seq != g_tel_seq) return;
         ++g_acked;
         ledPulse(30);
+        g_radio.clearBaseNonce();   // the base knows us again
         g_ack = u.ack;
         g_have_ack = true;
         g_radio.setRole(u.ack.role);
@@ -120,6 +126,7 @@ void handleFrame(const RxFrame& f) {
             case tmp::kCmdIdentify: g_identify.arm(millis(), 10000); break;
             case tmp::kCmdReboot: Serial.println("[cmd] reboot"); delay(50); ESP.restart(); break;
             case tmp::kCmdForget: g_radio.forget(); delay(50); ESP.restart(); break;
+            case tmp::kCmdOta: g_ota_pending = true; break;
             default: break;
         }
     }
@@ -150,6 +157,22 @@ void report() {
         if (g_last.rh >= 0.0) tmp::addReading(t, tmp::kRelHum, 0, tmp::toCenti(g_last.rh));
     } else {
         t.status |= tmp::kStSensorError;
+    }
+    // health: sensor error counters, battery, the base's nonce until it ACKs us (fw 0.4)
+    auto clamp16 = [](uint32_t v) { return static_cast<int16_t>(v > 32767u ? 32767u : v); };
+    if (g_sensor.failedReports()) {
+        tmp::addReading(t, tmp::kSensorErrors, 0, clamp16(g_sensor.streak()));
+        tmp::addReading(t, tmp::kSensorErrors, 1, clamp16(g_sensor.failedReports()));
+    }
+    battery::measure();
+    if (battery::present()) {
+        t.battery_mv = battery::mv();
+        tmp::addReading(t, tmp::kBatteryPct, 0, battery::pct());
+        if (battery::low()) t.status |= tmp::kStLowBattery;
+    }
+    if (const uint32_t nonce = g_radio.baseNonce()) {
+        tmp::addReading(t, tmp::kBaseNonce, 0, static_cast<int16_t>(nonce & 0xFFFFu));
+        tmp::addReading(t, tmp::kBaseNonce, 1, static_cast<int16_t>(nonce >> 16));
     }
     if (g_rtc.present()) {
         t.status |= tmp::kStRtcPresent;
@@ -191,7 +214,13 @@ void report() {
                       g_last.rh, ok ? "ok" : "FAILED", static_cast<unsigned long>(g_reports),
                       static_cast<unsigned long>(g_acked), static_cast<unsigned long>(g_sensor.errors()));
     else
-        Serial.printf("[report] SENSOR ERROR -> %s\n", ok ? "ok" : "FAILED");
+        Serial.printf("[report] SENSOR ERROR (%lu in a row) -> %s\n", static_cast<unsigned long>(g_sensor.streak()),
+                      ok ? "ok" : "FAILED");
+    if (g_sensor.needsRestart()) {   // 10 min without a reading and the resets did not help
+        Serial.println("[sensor] no reading for 10 min: restarting the node");
+        delay(100);
+        ESP.restart();
+    }
 }
 
 void handleButton() {
@@ -209,7 +238,7 @@ void handleButton() {
 }
 
 void handleSerial() {
-    static char buf[16];
+    static char buf[32];
     static uint8_t n = 0;
     while (Serial.available()) {
         const char c = static_cast<char>(Serial.read());
@@ -218,9 +247,19 @@ void handleSerial() {
             if (!strcmp(buf, "forget")) { g_radio.forget(); ESP.restart(); }
             else if (!strcmp(buf, "status")) {
                 const Pairing& p = g_radio.pairing();
-                Serial.printf("paired %d net %u ch %u role %u report %u s, last T %.2f RH %.1f ok %d\n", p.paired,
-                              p.net_id, p.channel, p.role, p.report_s, g_last.t_c, g_last.rh, g_last.ok);
-            } else if (n) Serial.println("commands: status, forget");
+                Serial.printf("fw %d.%d image %s boot %lu, paired %d net %u ch %u role %u report %u s\n", TM_FW_MAJOR,
+                              TM_FW_MINOR, ota::imageName(), static_cast<unsigned long>(g_radio.boot()), p.paired,
+                              p.net_id, p.channel, p.role, p.report_s);
+                Serial.printf("sensor %s: last T %.2f RH %.1f ok %d, errors %lu attempts / %lu reports (%lu in a row)\n",
+                              g_sensor.name(), g_last.t_c, g_last.rh, g_last.ok, static_cast<unsigned long>(g_sensor.errors()),
+                              static_cast<unsigned long>(g_sensor.failedReports()), static_cast<unsigned long>(g_sensor.streak()));
+                Serial.printf("reports %lu acked %lu, battery %u mV %d %%\n", static_cast<unsigned long>(g_reports),
+                              static_cast<unsigned long>(g_acked), battery::mv(), battery::pct());
+            } else if (!strncmp(buf, "bat", 3)) {
+                battery::console(buf[3] == ' ' ? buf + 4 : nullptr);
+            } else if (!strcmp(buf, "ota")) {
+                g_ota_pending = true;
+            } else if (n) Serial.println("commands: status, bat [cal <mV>|off], ota, forget");
             n = 0;
         } else if (n < sizeof(buf) - 1) {
             buf[n++] = c;
@@ -251,6 +290,7 @@ void setup() {
     g_sensor.begin();
     measure();   // first reading for the OLED right away
     g_rtc.begin(Wire);
+    battery::begin();
     if (!g_radio.begin()) {
         Serial.println("[radio] init failed: restarting in 5 s");
         delay(5000);
@@ -277,6 +317,8 @@ void loop() {
         v.link = !g_radio.pairing().paired ? Link::Unpaired : (g_link_ok ? Link::Ok : Link::NoAnswer);
         v.channel = g_radio.pairing().channel;
         v.identify = g_identify.active(now);
+        v.bat_pct = battery::pct();
+        v.updating = g_ota_pending;
         if (g_have_ack && v.link == Link::Ok) {
             v.base = true;
             v.base_t_ok = g_ack.control_t != INT16_MIN;
@@ -287,6 +329,13 @@ void loop() {
             v.alarms = g_ack.alarms;
         }
         display::show(v, now);
+    }
+    if (g_ota_pending) {   // after the OLED showed "aggiornamento"
+        g_ota_pending = false;
+        ota::run();          // returns only if it failed (a new firmware restarts the node)
+        g_radio.restoreChannel();
+        g_next_report_ms = millis() + 1000;
+        return;
     }
     if (!g_radio.pairing().paired) {
         if (now - g_last_hello_ms >= cfg::kHelloPeriodMs) {

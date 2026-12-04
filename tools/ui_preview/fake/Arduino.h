@@ -16,6 +16,8 @@ typedef void* QueueHandle_t;
 uint32_t millis();
 inline void pinMode(int, int) {}
 inline void digitalWrite(int, int) {}
+inline uint32_t getCpuFrequencyMhz() { return 240; }
+inline bool setCpuFrequencyMhz(uint32_t) { return true; }
 
 struct FakeSerial {
     void printf(const char* fmt, ...) {

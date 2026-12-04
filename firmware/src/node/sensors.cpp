@@ -13,6 +13,7 @@ constexpr uint8_t kShtAddr = 0x44;
 // SHT30 / SHT31 / SHT35: 16-bit commands
 constexpr uint16_t kShtMeasureHigh = 0x2400;   // single shot, high repeatability, no clock stretching (max 15.5 ms)
 constexpr uint16_t kShtSoftReset = 0x30A2;
+constexpr uint16_t kShtBreak = 0x3093;         // stop a periodic mode the chip may have been left in
 constexpr uint16_t kShtIdent = 0xF32D;         // status register (2 bytes + CRC): used to detect the chip
 constexpr int kShtIdentLen = 3;
 constexpr int kShtMeasureMs = 16;
@@ -46,6 +47,13 @@ bool shtReadN(uint8_t* buf, int n) {
     return true;
 }
 bool shtRead6(uint8_t* buf) { return shtReadN(buf, 6); }
+// I2C general call reset (address 0x00, 0x06): resets every Sensirion chip on the bus even when
+// it no longer answers at its own address (seen in bench run 1: SHT31 silent for 16 h).
+void generalCallReset() {
+    Wire.beginTransmission(0x00);
+    Wire.write(0x06);
+    Wire.endTransmission();
+}
 bool shtDecode(const uint8_t* raw, double* t, double* rh) {
 #if defined(TM_NODE_SENSOR_SHT31)
     return tmu::sht3xDecode(raw, t, rh);
@@ -111,7 +119,46 @@ bool ClimateSensor::begin() {
     return present_;
 }
 
+// Self-recovery when reads keep failing (counted per report, i.e. every 30 s):
+//   1st failed report : 3 attempts with an I2C bus recovery (in read())
+//   3rd               : SHT31 break + soft reset + general call reset, then detect again
+//   6th               : I2C peripheral restarted (bus recover + Wire.begin) and detect again
+//   20th (10 min)     : needsRestart() -> the node restarts (the base keeps the last value for
+//                       hold_s = 20 min, so a restart that fixes it costs nothing)
+void ClimateSensor::escalate() {
+    if (streak_ == 3 || streak_ == 12) {
+        Serial.printf("[sensor] %lu failed reports: resetting the sensor\n", static_cast<unsigned long>(streak_));
+#if defined(TM_NODE_SENSOR_SHT4X)
+#if defined(TM_NODE_SENSOR_SHT31)
+        shtCommand(kShtBreak);
+        delay(2);
+#endif
+        shtCommand(kShtSoftReset);
+        generalCallReset();
+        delay(5);
+#endif
+        begin();
+    } else if (streak_ == 6 || streak_ == 15) {
+        Serial.println("[sensor] still failing: restarting the I2C bus");
+        i2cBusRecover(cfg::kPinSda, cfg::kPinScl);
+        begin();
+    }
+}
+
 ClimateReading ClimateSensor::read() {
+    ClimateReading r = readOnce();
+    if (r.ok) {
+        if (streak_) Serial.printf("[sensor] reading again after %lu failed reports\n", static_cast<unsigned long>(streak_));
+        streak_ = 0;
+    } else {
+        ++streak_;
+        ++failed_reports_;
+        escalate();
+    }
+    return r;
+}
+
+ClimateReading ClimateSensor::readOnce() {
     ClimateReading r;
 #if defined(TM_NODE_SENSOR_SHT4X)
     for (int attempt = 0; attempt < 3 && !r.ok; ++attempt) {

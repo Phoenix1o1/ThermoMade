@@ -5,7 +5,7 @@
 #include <cstdint>
 
 #define TM_FW_MAJOR 0
-#define TM_FW_MINOR 3
+#define TM_FW_MINOR 4
 
 #if !defined(TM_NODE_SENSOR_SHT4X) && !defined(TM_NODE_SENSOR_DHT22)
 #error "Select a room sensor: -D TM_NODE_SENSOR_SHT4X=1 or -D TM_NODE_SENSOR_DHT22=1 (see platformio.ini)"

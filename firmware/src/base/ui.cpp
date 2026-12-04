@@ -5,9 +5,11 @@
 #include <ctime>
 #include "base_config.h"
 #include "history.h"
+#include "led.h"
 #include "light.h"
 #include "radio_base.h"
 #include "shared.h"
+#include "status_text.h"
 #include "touch.h"
 #include "tm_deadline.h"
 #include "ui_menu.h"
@@ -135,6 +137,7 @@ int c_dot_heat = -1, c_dot_valve = -1;
 
 Settings g_set;
 volatile bool g_on = true;
+bool g_eco_cpu = true;         // Settings::eco_cpu: 80 MHz while the screen is off
 uint32_t g_off_since_ms = 0;
 volatile uint32_t g_last_on_ms = 0;
 uint32_t g_last_touch_ms = 0;
@@ -160,7 +163,7 @@ uint16_t k_splabel;
 tmu::Deadline g_off_arm_until;     // OFF button armed (waiting for the confirming tap)
 int c_off = -1;
 // caches for change detection
-char c_mode[32], c_clock[8], c_temp[12], c_rh[16], c_sp[12], c_status[48], c_info[48];
+char c_mode[32], c_clock[8], c_temp[12], c_rh[16], c_sp[12], c_status[64], c_info[64];
 uint16_t k_mode, k_clock, k_temp, k_rh, k_sp, k_status, k_info;   // colour last drawn per field
 int c_active = -1;
 uint16_t c_info_bg = 0;
@@ -207,75 +210,20 @@ void field(char* cache, size_t cap, uint16_t* ccol, const char* txt, int x, int 
     }
 }
 
-void fmtMmSs(char* out, size_t n, uint32_t s) {
-    if (s == UINT32_MAX) { snprintf(out, n, "--:--"); return; }
-    snprintf(out, n, "%lu:%02lu", static_cast<unsigned long>(s / 60), static_cast<unsigned long>(s % 60));
+// Colours of the shared status texts (status_text.h).
+uint16_t toneFg(Tone t) {
+    switch (t) {
+        case Tone::Dim: return kDim;
+        case Tone::Accent: return kAccent;
+        default: return kFg;
+    }
 }
-
-const char* modeName(tmc::Mode m) {
-    switch (m) {
-        case tmc::Mode::Auto: return "AUTO";
-        case tmc::Mode::Comfort: return "GIORNO";
-        case tmc::Mode::Night: return "NOTTE";
-        case tmc::Mode::Away: return "VIA";
-        case tmc::Mode::Off: return "SPENTO";
-    }
-    return "?";
-}
-
-void statusText(const Snapshot& s, char* out, size_t n, uint16_t* col) {
-    const tmc::Status& st = s.st;
-    char t[12];
-    *col = kFg;
-    if (!st.heating_enabled) { snprintf(out, n, "Riscaldamento spento"); *col = kDim; return; }
-    if (st.waiting_sensors) { snprintf(out, n, "Avvio: attendo i sensori..."); *col = kDim; return; }
-    if (st.limp && st.u <= 0.0) { snprintf(out, n, "Manuale: valvola chiusa"); *col = kDim; return; }
-    if (st.limp) {
-        *col = st.valve_open ? kAccent : kFg;
-        snprintf(out, n, "Manuale: aperta il %.0f%% del tempo", st.u * 100.0);
-        return;
-    }
-    if (st.arrival) {
-        *col = kAccent;
-        if (st.valve_open)
-            snprintf(out, n, "Arrivo: riscaldo al massimo, %lu min", static_cast<unsigned long>((st.arrival_left_s + 59) / 60));
-        else
-            snprintf(out, n, "Arrivo: la valvola apre tra %lu s", static_cast<unsigned long>(st.lockout_s));
-        return;
-    }
-    if (st.valve_open) {
-        *col = kAccent;
-        if (st.next_action_s == UINT32_MAX) { snprintf(out, n, "Riscaldamento continuo"); return; }
-        fmtMmSs(t, sizeof t, st.next_action_s);
-        snprintf(out, n, "Riscaldamento: chiude tra %s", t);
-        return;
-    }
-    if (st.next_action_s == UINT32_MAX) { snprintf(out, n, "Nessuna richiesta di calore"); *col = kDim; return; }
-    fmtMmSs(t, sizeof t, st.next_action_s);
-    if (st.lockout_s > 0 && st.lockout_s >= st.next_action_s) snprintf(out, n, "Pausa valvola: riapre tra %s", t);
-    else snprintf(out, n, "In pausa: prossimo impulso tra %s", t);
-}
-
-void infoText(const Snapshot& s, char* out, size_t n, uint16_t* bg) {
-    const uint16_t a = s.st.alarms;
-    if (s.sim.active) {   // the big temperature is the model's: say so before anything else
-        *bg = kSimBg;
-        snprintf(out, n, "SIMULAZIONE  fuori %.1f C%s", static_cast<double>(s.sim.out_c),
-                 s.sim.ambient == SimAmbient::Synthetic || s.sim.fallback ? " (sintetico)" : "");
-        return;
-    }
-    *bg = kAlarm;
-    if (s.st.limp) { snprintf(out, n, "Nessun sensore valido: livello manuale"); return; }
-    if (a & tmc::kAlarmRoomLost) { snprintf(out, n, "Sensore stanza non risponde"); return; }
-    if (a & tmc::kAlarmDisagree) { snprintf(out, n, "Sensori in disaccordo"); return; }
-    if (a & tmc::kAlarmTimeUnknown) { snprintf(out, n, "Ora non impostata"); return; }
-    if (a & tmc::kAlarmContOn) { snprintf(out, n, "Valvola aperta da molto tempo"); return; }
-    if (a & tmc::kAlarmBudget) { snprintf(out, n, "Superato il budget giornaliero"); return; }
-    *bg = kBg;
-    switch (s.st.humidity) {
-        case tmc::HumidityAdvice::TooDry: snprintf(out, n, "Aria secca: umidificare"); return;
-        case tmc::HumidityAdvice::TooHumid: snprintf(out, n, "Aria umida: arieggiare"); return;
-        default: out[0] = 0; return;
+uint16_t toneBg(Tone t) {
+    switch (t) {
+        case Tone::Alarm: return kAlarm;
+        case Tone::Sim: return kSimBg;
+        case Tone::Action: return kBtnOn;
+        default: return kBg;
     }
 }
 
@@ -464,7 +412,7 @@ void drawHome(const Snapshot& s) {
     else if (s.mode == tmc::Mode::Auto)
         snprintf(buf, sizeof buf, "AUTO - %s%s", s.st.period == tmc::Period::Comfort ? "Giorno" : "Notte",
                  s.st.preheating ? " (pre)" : (s.st.override_active ? " *" : ""));
-    else snprintf(buf, sizeof buf, "%s", modeName(s.mode));
+    else snprintf(buf, sizeof buf, "%s", modeNameIt(s.mode));
     field(c_mode, sizeof c_mode, &k_mode, buf, 6, 5, 168, 20, &fonts::FreeSansBold9pt7b, kFg, kBg);
     if (s.time_valid) snprintf(buf, sizeof buf, "%02u:%02u", s.hour, s.minute);
     else snprintf(buf, sizeof buf, "--:--");
@@ -498,14 +446,14 @@ void drawHome(const Snapshot& s) {
     }
 
     // status + info lines
-    uint16_t col = kFg;
-    statusText(s, buf, sizeof buf, &col);
-    field(c_status, sizeof c_status, &k_status, buf, 6, 136, 314, 22, &fonts::FreeSans9pt7b, col, kBg);
-    uint16_t bg = kBg;
-    infoText(s, buf, sizeof buf, &bg);
+    TextLine line;
+    statusLine(s, &line);
+    field(c_status, sizeof c_status, &k_status, line.txt, 6, 136, 314, 22, &fonts::FreeSans9pt7b, toneFg(line.tone), kBg);
+    infoLine(s, &line);
+    const uint16_t bg = toneBg(line.tone);
     if (g_dirty_all || bg != c_info_bg) c_info[0] = 1;   // force redraw on colour change
     c_info_bg = bg;
-    field(c_info, sizeof c_info, &k_info, buf, 0, 160, 320, 24, &fonts::FreeSans9pt7b, kFg, bg, false, 6);
+    field(c_info, sizeof c_info, &k_info, line.txt, 0, 160, 320, 24, &fonts::FreeSans9pt7b, kFg, bg, false, 6);
 
     // buttons
     int active = 2 + static_cast<int>(s.mode);   // index in kHomeBtns for AUTO..AWAY
@@ -625,9 +573,13 @@ void screenOff() {
     g_lcd.sleep();
     menu::close();   // next wake-up always shows Home
     g_graph = false;
+    // power saving: nothing to draw, so the CPU runs at 80 MHz (less heat in the 503 box). Wi-Fi,
+    // ESP-NOW, the web server and the control task are fine at 80 MHz (APB clock unchanged).
+    if (g_eco_cpu) setCpuFrequencyMhz(80);
 }
 
 void screenOnNow() {
+    if (getCpuFrequencyMhz() != 240) setCpuFrequencyMhz(240);   // smooth drawing
     g_lcd.wakeup();
     g_lcd.setBrightness(backlightLevel());   // light level was measured while the screen was dark
     g_on = true;
@@ -728,11 +680,7 @@ namespace ui {
 
 void begin(const Settings& s) {
     g_set = s;
-    // RGB LED on the back of the CYD: off (active LOW)
-    for (int p : {cfg::kPinLedR, cfg::kPinLedG, cfg::kPinLedB}) {
-        pinMode(p, OUTPUT);
-        digitalWrite(p, HIGH);
-    }
+    led::begin();   // RGB LED on the back of the CYD (led.h)
     pinMode(cfg::kPinSpeaker, OUTPUT);
     digitalWrite(cfg::kPinSpeaker, LOW);
     g_lcd.init();
@@ -760,9 +708,14 @@ void colorTest() {
 
 void loop() {
     const Snapshot s = shared::read();
-    if (s.seq != 0) applySettings(s.cfg);
+    if (s.seq != 0) {
+        applySettings(s.cfg);
+        g_eco_cpu = s.cfg.eco_cpu != 0;
+        if (!g_on && !g_eco_cpu && getCpuFrequencyMhz() != 240) setCpuFrequencyMhz(240);
+    }
     handleTouch(s);
     const uint32_t now = millis();
+    led::loop(s, now);
     light::poll(now, !g_on && now - g_off_since_ms >= 1000u);
     (void)g_pending_until.active(now);   // polled every loop so expired deadlines stay expired
     (void)g_limp_until.active(now);

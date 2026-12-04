@@ -151,6 +151,21 @@ uint32_t halBootCount() {
 
 void halOwnMac(uint8_t mac[6]) { esp_wifi_get_mac(WIFI_IF_STA, mac); }
 
+uint32_t halLoadBatScale() {
+    Preferences pr;
+    pr.begin("tmbat", true);
+    const uint32_t k = pr.getULong("k", 0);
+    pr.end();
+    return k;
+}
+
+void halSaveBatScale(uint32_t k) {
+    Preferences pr;
+    pr.begin("tmbat", false);
+    pr.putULong("k", k);
+    pr.end();
+}
+
 #else
 // ---------------------------------------------------------------- ESP8266
 // Callbacks run in the SDK (system) context between loop() yields: copy into a small ring and
@@ -249,7 +264,8 @@ constexpr uint32_t kMagic = 0x544D4E31;   // "TMN1"
 // EEPROM.commit() rewrites the whole buffer: always open it with the same size, which also
 // holds the boot counter right after the pairing record.
 constexpr size_t kBootAddr = (sizeof(Stored) + 3) & ~static_cast<size_t>(3);
-constexpr size_t kEepromSize = kBootAddr + sizeof(uint32_t);
+constexpr size_t kBatAddr = kBootAddr + sizeof(uint32_t);   // battery ADC scale (battery.h), fw 0.4
+constexpr size_t kEepromSize = kBatAddr + sizeof(uint32_t);
 
 uint8_t crcOf(const Stored& s) {
     return tmu::crc8Sensirion(reinterpret_cast<const uint8_t*>(&s), offsetof(Stored, crc));
@@ -295,6 +311,21 @@ uint32_t halBootCount() {
 }
 
 void halOwnMac(uint8_t mac[6]) { WiFi.macAddress(mac); }
+
+uint32_t halLoadBatScale() {
+    EEPROM.begin(kEepromSize);
+    uint32_t k = 0;
+    EEPROM.get(kBatAddr, k);
+    EEPROM.end();
+    return k == 0xFFFFFFFFu ? 0u : k;
+}
+
+void halSaveBatScale(uint32_t k) {
+    EEPROM.begin(kEepromSize);
+    EEPROM.put(kBatAddr, k);
+    EEPROM.commit();
+    EEPROM.end();
+}
 #endif
 }  // namespace
 
@@ -360,7 +391,7 @@ bool Radio::helloSweep(uint8_t node_type) {
         const uint32_t t0 = millis();
         while (millis() - t0 < 100) {
             if (!receive(f, 20)) continue;
-            tmp::HelloAck a;
+            tmp::HelloAck a = {};   // base_nonce stays 0 from a base older than fw 0.10
             if (tmp::unseal(f.data, f.len, f.mac, netKey(), 0, &a, sizeof a) != tmp::kHelloAck) continue;
             if (a.nonce != h.nonce) continue;   // an answer to another (or a recorded) HELLO
             if (memcmp(a.base_mac, f.mac, 6) != 0 || a.h.net_id == 0 || a.channel < 1 || a.channel > 13) continue;
@@ -372,6 +403,7 @@ bool Radio::helloSweep(uint8_t node_type) {
             pair_.net_id = a.h.net_id;
             pair_.channel = a.channel;
             pair_.role = a.role;
+            base_nonce_ = a.base_nonce;   // echoed in the telemetry until the base ACKs it
             save();
             setChannel(pair_.channel);
             ensurePeer(pair_.base_mac);
@@ -379,6 +411,10 @@ bool Radio::helloSweep(uint8_t node_type) {
                           f.mac[2], f.mac[3], f.mac[4], f.mac[5], pair_.net_id, pair_.channel, pair_.role);
             return true;
         }
+        yield();   // feed the ESP8266 software watchdog (13 channels x 100 ms)
+#if defined(ESP32)
+        feedLoopWDT();
+#endif
     }
     setChannel(pair_.paired ? pair_.channel : 1);   // not found: keep the stored pairing
     return false;
@@ -404,3 +440,8 @@ void Radio::forget() {
 }
 
 void Radio::save() { halSave(pair_); }
+
+void Radio::restoreChannel() { setChannel(pair_.paired ? pair_.channel : 1); }
+
+uint32_t storeLoadBatScale() { return halLoadBatScale(); }
+void storeSaveBatScale(uint32_t k) { halSaveBatScale(k); }

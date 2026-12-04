@@ -518,5 +518,7 @@ void setup() {
 void loop() {
     ui::loop();
     cli::loop();
-    vTaskDelay(pdMS_TO_TICKS(15));   // ~60 Hz touch sampling; lets lower-priority work run
+    // ~60 Hz touch sampling while the screen is on; 30 ms (33 Hz: wake-up touch and the LED's
+    // heartbeat still smooth) while it is off, so the CPU idles more (power saving, docs/07)
+    vTaskDelay(pdMS_TO_TICKS(ui::screenOn() ? 15 : 30));
 }
