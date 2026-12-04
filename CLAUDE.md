@@ -43,6 +43,11 @@ be flashed together with the same key. Firmware upload only within 10 min of SIS
 Settings in NVS one key per item (survive updates that add parameters).
 **2026-12-03: relay module is active-LOW** (optocoupler, `TM_RELAY_ACTIVE_HIGH=0`, 10 kΩ pull-UP on IN).
 **2026-12-03: bench simulation** (model room on the real relay, SIMULAZIONE page 8/9, docs/14).
+**2026-12-04: bench run 1 analysed** (docs/14 "Run log"): hard rules and billed = model all pass
+over 18.4 h; open issues: billed counter RAM-only, Heltec sensor went silent (no re-init), sim
+needs warm-up. **Base fw 0.9**: console `ls`/`cat` + `tools/bench/pull_sd.py` (SD logs over USB;
+`cat` feeds the loop WDT, else an 80 kB file rebooted the base). Bench: CYD = COM3 (CH340),
+Heltec = COM4 (CP210x); the first port open from Windows may reset the CYD.
 **Open: D13 (neutral in the 503 box?), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
@@ -101,6 +106,10 @@ ArduinoJson 7. ESP-NOW via IDF `esp_now.h`; the **send callback signature change
 Commands (in `firmware/`): `pio test -e native` · `pio run -e base_cyd` · `pio run -e node_sht4x`
 · `pio run -e node_dht22` · `pio run -e node8266_sht31` · `pio run -e heltec8_sht31`. After changing the simulator or the control spec, regenerate
 `test/test_golden/golden_data.h` with `python3 tools/sim/gen_golden.py` (not `-I`).
+On Andrea's Windows laptop (rebuilt after 2026-12-03): PlatformIO is `pip install platformio`,
+run as `python -m platformio` **from PowerShell** (under Git Bash/MSYS it refuses to install
+esptool). No host gcc, so `pio test -e native` doesn't run there (CI runs it). `firmware/include/secrets.h`
+(radio key + AP password, must match the flashed node) was restored from the D: backup.
 
 ## Checking changes (do this, don't run steps by hand)
 
@@ -121,7 +130,8 @@ warnings, golden vectors, screen render, web page in a browser against the mock,
   and look at the PNGs before committing.
 - Bench simulation (docs/14): `lib/tm_control/src/tm_plant.*` (`tmc::Plant`, port of the
   `thermal_sim.py` plant, `test/test_plant`) + `src/base/sim.cpp`, driven by the real relay;
-  page SIMULAZIONE, console `sim`, logs `/log/sim-*.csv`, PC logger `tools/bench/overnight_log.py`.
+  page SIMULAZIONE, console `sim`, logs `/log/sim-*.csv`, PC logger `tools/bench/overnight_log.py`,
+  SD read-back `tools/bench/pull_sd.py` (console `ls`/`cat`), run data in `tools/bench/runs/`.
 - `tools/sim/arrival_study.py`: arrival scenarios; `ForcedStart` in `thermal_sim.py` mirrors
   `Controller::arrive()` (golden-tested).
 - `src/node`: room node (SHT4x | DHT22 + DS3231).

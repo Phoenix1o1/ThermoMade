@@ -15,4 +15,7 @@ void event(const tmc::Event& e, uint32_t unix_utc);  // control task
 void text(const char* line, uint32_t unix_utc);      // free text into events.csv (boot info, time set)
 bool sdOk();
 uint32_t dropped();                                  // lines lost because the queue was full
+// Console read-back of the card (read-only, console task): 'ls' and 'cat', for tools/bench/pull_sd.py.
+void list(const char* dir);                          // "LS <name> <bytes>[ dir]" lines, then "OK n entries"
+void dump(const char* path, uint32_t from);          // "FILE", then "D <offset> <hex> <crc32>" lines, "END"
 }  // namespace logger

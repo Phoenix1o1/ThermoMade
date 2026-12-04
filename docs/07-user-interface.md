@@ -338,3 +338,4 @@ Type `help`. Every change goes through the same validated request path as the to
 | `touch on\|off`, `cal xmin xmax ymin ymax swap invx invy` | Raw touch dump, touch calibration |
 | `screen <timeout_s> [max] [min] [auto 0/1]` | Screen timeout 10–255 s, max brightness 10–255, dark-room brightness, auto-brightness |
 | `reset-learning duty\|offset\|all`, `save`, `reboot`, `factory YES` | Maintenance |
+| `ls [dir]`, `cat <file> [offset]` | Read the SD card without taking it out (fw ≥ 0.9, read-only). `cat` prints hex lines with CRC, made for `tools/bench/pull_sd.py` |

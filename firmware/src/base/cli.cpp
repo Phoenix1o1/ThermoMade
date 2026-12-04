@@ -62,7 +62,8 @@ void help() {
         "  ota [off]   (allow a firmware upload from the web page for 10 min)\n"
         "  touch on|off | cal <xmin> <xmax> <ymin> <ymax> <swap> <invx> <invy>\n"
         "  screen <timeout_s> [max 10-255] [min 1-255] [auto 0/1]\n"
-        "  reset-learning duty|offset|all | save | reboot | factory YES");
+        "  reset-learning duty|offset|all | save | reboot | factory YES\n"
+        "  ls [dir] | cat <file> [offset]   (SD card, read-only; cat prints hex lines for tools/bench/pull_sd.py)");
 }
 
 void printSchedule(const tmc::WeekSchedule& w) {
@@ -242,6 +243,19 @@ void execute(char* line) {
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { help(); return; }
     if (!strcmp(cmd, "status") || !strcmp(cmd, "s")) { status(); return; }
     if (!strcmp(cmd, "ldr")) { light::diag(); return; }
+    if (!strcmp(cmd, "ls")) {
+        args();
+        logger::list(a1 ? a1 : "/log");
+        return;
+    }
+    if (!strcmp(cmd, "cat")) {
+        args();
+        long from = 0;
+        if (!a1) { Serial.println("ERR cat <file> [offset]"); return; }
+        if (a2 && (!parseLong(a2, &from) || from < 0)) { Serial.println("ERR offset"); return; }
+        logger::dump(a1, static_cast<uint32_t>(from));
+        return;
+    }
     if (!strcmp(cmd, "sim")) {
         args();
         const char* a3 = strtok_r(nullptr, " ", &save);

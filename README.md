@@ -6,11 +6,12 @@ valve and fuses its own temperature sensor with a **wireless room node** (which 
 clock). A small **Android app** lets the family control it over the house's own Wi-Fi. Fully
 offline: no internet on site. Bathroom/outdoor sensors can be added later.
 
-> Status: **firmware written** (base CYD v0.2 + room node v0.1 + 46 native tests), compiles, not
-> yet run on hardware. Base v0.2: ARRIVO button (60 min forced heating, chosen by simulation),
-> 8 hidden settings pages incl. manual date/time, LDR light sensing. Next: bench bring-up
-> ([firmware/README.md](firmware/README.md)), decisions D13 (neutral in the 503 box?), D18 (relay
-> module type), D23 (planned return).
+> Status (2026-12-04): **base fw 0.9 running on the real CYD**, Heltec room node paired (signed
+> ESP-NOW). First overnight **bench simulation** (model room driven by the real relay, 18.4 h)
+> kept every hard rule, and its billed time matched the model to the second
+> ([docs/14 run log](docs/14-bench-test.md#run-log)). Next: the run-1 follow-ups (billed counter across reboots,
+> node sensor recovery), a second run, then the enclosure and installation. Open decisions: D13
+> (neutral in the 503 box?), D23 (planned return).
 
 ## The idea in one paragraph
 

@@ -1,0 +1,4 @@
+unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct
+0,,360,20.92,2,20.92,35.1,,,0.000,20.00,0,0,0,0.0000,-0.5380,0.1259,0,7,0,0,18,0,1,4.9,-33,15,0,
+0,,420,20.82,2,20.82,35.2,,,0.000,20.00,0,0,0,0.0000,-0.5395,0.1214,0,7,0,0,18,0,1,4.9,-42,15,0,
+0,,480,20.82,2,20.82,35.0,,,0.000,20.00,0,0,0,0.0000,-0.5224,0.1171,0,7,0,0,18,0,2,4.8,-34,15,0,

@@ -39,6 +39,7 @@ struct LogItem {
 };
 
 QueueHandle_t g_q = nullptr;
+SemaphoreHandle_t g_sd_mtx = nullptr;   // the logger task and the console read-back (ls/cat) share the card
 SPIClass g_spi(VSPI);
 volatile bool g_ok = false;
 std::atomic<uint32_t> g_dropped{0};
@@ -269,6 +270,40 @@ bool saveTime() {
     return SD.rename(kTimeTmp, kTimeFile);
 }
 
+// One pass of the logger task, with the card mutex held.
+void taskStep(bool got, const LogItem& it, uint32_t* last_try, uint32_t* last_time_save) {
+    if (!g_ok && millis() - *last_try >= 60000u) {
+        *last_try = millis();
+        g_ok = mount();
+        if (g_ok) restoreTime();
+    }
+    if (g_ok && millis() - *last_time_save >= kTimeSaveMs) {
+        *last_time_save = millis();
+        if (!saveTime()) {
+            unmount();
+            *last_try = millis();
+            return;
+        }
+    }
+    if (!got || !g_ok) return;   // no card: the line is dropped
+    if (!write(it)) {
+        unmount();
+        *last_try = millis();
+    }
+}
+
+// Standard CRC-32 (zlib / Python zlib.crc32), for the console read-back.
+uint32_t crc32z(const uint8_t* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t k = 0; k < n; ++k) {
+        c ^= p[k];
+        for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+bool safePath(const char* p) { return p && p[0] == '/' && !strstr(p, ".."); }
+
 void task(void*) {
     uint32_t last_try = millis();
     uint32_t last_time_save = millis();
@@ -276,24 +311,9 @@ void task(void*) {
     LogItem it;
     for (;;) {
         const bool got = xQueueReceive(g_q, &it, pdMS_TO_TICKS(5000)) == pdTRUE;
-        if (!g_ok && millis() - last_try >= 60000u) {
-            last_try = millis();
-            g_ok = mount();
-            if (g_ok) restoreTime();
-        }
-        if (g_ok && millis() - last_time_save >= kTimeSaveMs) {
-            last_time_save = millis();
-            if (!saveTime()) {
-                unmount();
-                last_try = millis();
-                continue;
-            }
-        }
-        if (!got || !g_ok) continue;   // no card: the line is dropped
-        if (!write(it)) {
-            unmount();
-            last_try = millis();
-        }
+        xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+        taskStep(got, it, &last_try, &last_time_save);
+        xSemaphoreGive(g_sd_mtx);
     }
 }
 
@@ -306,6 +326,7 @@ namespace logger {
 
 void begin() {
     g_q = xQueueCreate(24, sizeof(LogItem));
+    g_sd_mtx = xSemaphoreCreateMutex();
     g_ok = mount();
     if (!g_ok) Serial.println("[log] no SD card: logging disabled (retry every minute)");
     xTaskCreatePinnedToCore(task, "logger", 6144, nullptr, 1, nullptr, 0);
@@ -386,5 +407,87 @@ void text(const char* line, uint32_t unix_utc) {
 
 bool sdOk() { return g_ok; }
 uint32_t dropped() { return g_dropped; }
+
+void list(const char* dir) {
+    if (!safePath(dir)) { Serial.println("ERR path must start with /"); return; }
+    if (!g_sd_mtx) { Serial.println("ERR logger not started"); return; }
+    xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+    if (!g_ok) {
+        xSemaphoreGive(g_sd_mtx);
+        Serial.println("ERR no SD card");
+        return;
+    }
+    File d = SD.open(dir);
+    if (!d || !d.isDirectory()) {
+        if (d) d.close();
+        xSemaphoreGive(g_sd_mtx);
+        Serial.printf("ERR not a directory: %s\n", dir);
+        return;
+    }
+    unsigned n = 0;
+    for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+        Serial.printf("LS %s %lu%s\n", f.name(), static_cast<unsigned long>(f.size()), f.isDirectory() ? " dir" : "");
+        f.close();
+        ++n;
+        feedLoopWDT();
+    }
+    d.close();
+    xSemaphoreGive(g_sd_mtx);
+    Serial.printf("OK %u entries in %s\n", n, dir);
+}
+
+// Hex lines "D <offset> <hex> <crc32>", so console lines from other tasks that land in between
+// cannot corrupt the copy: tools/bench/pull_sd.py keeps only lines whose CRC matches and asks
+// again from the first missing offset. The card is locked one 512-byte chunk at a time, so the
+// logger task is never held up for long. The size is taken at the start (a log may still grow).
+void dump(const char* path, uint32_t from) {
+    if (!safePath(path)) { Serial.println("ERR path must start with /"); return; }
+    if (!g_sd_mtx) { Serial.println("ERR logger not started"); return; }
+    static uint8_t buf[512];
+    static char hex[2 * sizeof buf + 1];
+    uint32_t size = 0, pos = from;
+    bool first = true;
+    for (;;) {
+        // Runs inside one loop() call: a large file takes longer than the loop watchdog
+        // (enableLoopWDT, 10 s), which rebooted the base on the first pull (2026-12-04).
+        feedLoopWDT();
+        xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+        if (!g_ok) {
+            xSemaphoreGive(g_sd_mtx);
+            Serial.println("ERR no SD card");
+            return;
+        }
+        File f = SD.open(path, FILE_READ);
+        if (!f || f.isDirectory()) {
+            if (f) f.close();
+            xSemaphoreGive(g_sd_mtx);
+            Serial.printf("ERR cannot open %s\n", path);
+            return;
+        }
+        if (first) size = static_cast<uint32_t>(f.size());
+        size_t n = 0;
+        if (pos < size && f.seek(pos)) {
+            const uint32_t want = size - pos < sizeof buf ? size - pos : sizeof buf;
+            n = f.read(buf, want);
+        }
+        f.close();
+        xSemaphoreGive(g_sd_mtx);
+        if (first) {
+            Serial.printf("FILE %s %lu\n", path, static_cast<unsigned long>(size));
+            first = false;
+        }
+        if (n == 0) break;
+        static const char* kHex = "0123456789abcdef";
+        for (size_t k = 0; k < n; ++k) {
+            hex[2 * k] = kHex[buf[k] >> 4];
+            hex[2 * k + 1] = kHex[buf[k] & 15];
+        }
+        hex[2 * n] = 0;
+        Serial.printf("D %lu %s %08lx\n", static_cast<unsigned long>(pos), hex,
+                      static_cast<unsigned long>(crc32z(buf, n)));
+        pos += static_cast<uint32_t>(n);
+    }
+    Serial.printf("END %s %lu\n", path, static_cast<unsigned long>(pos));
+}
 
 }  // namespace logger

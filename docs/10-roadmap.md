@@ -80,7 +80,15 @@
 - [x] Logging v0.1: SD per-minute CSV + events (RAM buffer and daily summary: later)
 - [ ] **Bring-up on the bench** ([firmware/README.md](../firmware/README.md)): colour test, touch
       calibration, relay stays off through reset/flash, DS18B20, pairing, 24 h soak with a lamp or
-      LED instead of the valve
+      LED instead of the valve. **2026-12-04: first overnight bench simulation (18.4 h) passed
+      OFF_MIN / ON_MIN / pulses-per-hour / setback / recovery / billed = model**, ended by a USB
+      power event ([14 run 1](14-bench-test.md#run-1--2026-12-03-1643--2026-12-04-1104-184-h)).
+      DS18B20 still not wired on the bench (`base-lost` alarm)
+- [ ] Follow-ups of bench run 1: persist `billed_today_s` / `pulses_today` across reboots (lost at
+      every reboot today); node: re-init the SHT after repeated errors (sensor went silent ~16 h
+      until a power cycle); base: log/alarm node sensor errors also during a simulation; sim
+      warm-up before judging steady comfort; rerun with the PC logger and `sim stop` restore check
+- [x] Base fw 0.9: console `ls` / `cat` + `tools/bench/pull_sd.py` (SD logs over USB, CRC-checked)
 - [x] **Base v0.3: web page + JSON API** (status, controls, all parameters, schedule, screen; the phone sets the clock). Tested in a browser against a mock API, not on hardware
 - [x] Time from the phone (web page) — until then: console `time` once, then
       the node's DS3231 keeps it

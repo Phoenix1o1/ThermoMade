@@ -78,8 +78,26 @@ start temperature can follow `synth`, e.g. `sim start synth 16` for a cold-start
    ```
 
    It writes `bench-<date>.log` (every console line) and `bench-<date>.csv` (one row per minute).
-4. Leave it. Stop it in the morning with Ctrl+C, then `sim stop` (or FERMA on the screen).
-5. Copy `/log/sim-*.csv` and the event log from the SD card for the detailed view.
+   The logger needs `pip install pyserial` on the PC that runs it. On the 2026-12-03/04 night
+   it was not run (see the run log below), and the night was only on the SD card.
+4. Leave it. **Before stopping the simulation, collect the data**: a reboot or a power cut ends the
+   model, and the RAM graph goes with it. Stop the logger with Ctrl+C, then `sim stop` (or FERMA
+   on the screen).
+5. Copy `/log/sim-*.csv` and `/log/events.csv` for the detailed view. With base fw ≥ 0.9 there is
+   no need to take the card out:
+
+   ```
+   python tools/bench/pull_sd.py COM3 --out bench/2026-12-04          # all of /log
+   python tools/bench/pull_sd.py COM3 --out bench/2026-12-04 --only sim- events
+   ```
+
+   It uses the console's `ls` / `cat` (read-only, CRC-checked, ~1 MB in 3 min) and skips files
+   already copied with the same size.
+
+> **Opening the USB port can reboot the CYD.** On 2026-12-04 the first open of COM3 (CH340)
+> from Windows reset the board even with DTR/RTS asked low (.NET `SerialPort`); later opens did
+> not. A reboot ends the simulation. Keep one console session open for the whole test (the
+> logger, or `pull_sd.py`), and pull the data before anything else touches the port.
 
 ## What to check in the morning
 
@@ -103,3 +121,54 @@ For a fault-path test, switch off the room node for 10 min during the run:
 - no LIMP, because the model is the room sensor.
 
 LIMP itself is tested without the simulation, by unplugging both sensors.
+
+## Run log
+
+### Run 1 — 2026-12-03 16:43 → 2026-12-04 11:04 (18.4 h)
+
+**Setup.** Base fw 0.8 on the CYD (relay LED only, no actuator, no DS18B20), Heltec WiFi Kit 8
+room node (`heltec8_sht31`), both on USB to the PC. `sim start real`, offset −20 K, AUTO, normal
+schedule, BALANCED. The PC logger did **not** run, so the night was read back from the SD card
+afterwards with `tools/bench/pull_sd.py` (fw 0.9). Raw files: `tools/bench/runs/2026-12-03-night/`.
+
+**How it ended.** At 11:04:38 a `power-on` reset of **both** boards (the Heltec's report counter
+also restarted then), most likely a USB power event on the PC. It was not a firmware fault. The
+model lives in RAM, so the simulation ended there. Then the base ran normally on the real room,
+which had cooled to 18.4 °C, and correctly heated it back to 20 °C (relay LED only).
+
+| Check | Result |
+|---|---|
+| OFF_MIN | **Pass.** 53 open/close cycles, shortest close→open gap exactly 300 s |
+| ON_MIN | **Pass.** Shortest open 180 s, all automatic closes ≥ 180 s |
+| Pulses / hour | **Pass.** Max 6 (06:00–08:00 recovery/morning), limit 8 |
+| Comfort hold (evening) | **Pass, but flattered.** 18:00–22:30 model air 19.69–20.48 (mean error +0.06 °C), 7 pulses, 21 min open in 4.5 h. The model started at room temperature (mass 19.9 °C), so the evening lived on stored heat (mean u ≈ 0.02). Not a steady state |
+| 22:30 setback | **Pass.** Coast: no pulse until 00:11, while the model fell 20.1 → 18.5 °C |
+| Night | **Pass.** 01:00–05:30 at −6…−7 °C outdoor: air 18.20–18.99, 7 pulses, 21 min open in 4.5 h, no continuous ON |
+| Morning recovery | **Pass.** Preheat from 05:30 (`preheat_min` 60): one 12.5 min open while > 1.5 °C below, then pulses at u ≈ 0.32 (< uc). No overshoot (max +0.16 °C). Air was 19.7 °C at 06:30 and reached 19.85 °C only at ~07:30: the last 0.3 °C comes slowly (I-term, TI 120 min) |
+| Morning comfort | 07:30–11:04: air 19.79–20.16, 16 pulses, 48 min open in 3.6 h (u ≈ 0.2–0.3). The mass had fallen to 17.9 °C overnight: this is the setback being paid back, and the representative part of the run |
+| Billed time | **Pass.** Base billed 1620 s (12-03 after the start) + 7058 s (12-04) = **8678 s = model open 8678 s**, exactly. 56.8 kWh delivered by the model = **0.39 kWh per billed minute** |
+| Robustness | **Pass** until the power event: no reboot in 18.4 h (`uptime` monotonic), no gap in the per-minute log, `dropped: req 0 log 0` |
+| REAL ambient | **Problem.** From 19:05 the base got no temperature from the node, although frames kept arriving every 30 s (`node_age` ≤ 59 s). After 5 min the model switched to the synthetic outdoor (`sim_ambient` 2) for the rest of the night. Frames that arrive without a reading = the node flagged **sensor error**. The power cycle at 11:04 cured it (0 errors since). Not proven: the node's error counter restarted with it |
+| Restore | Not tested (`sim stop` never ran) |
+
+**Findings and follow-ups** (also in [10](10-roadmap.md)):
+
+1. **Billed counter is RAM-only.** `billed_today_s` / `pulses_today` restart at 0 after any
+   reboot (117.6 min / 36 pulses lost on Home and in the 12-04 `day` event at 11:04). The SD
+   per-minute log still has everything. Persist them (NVS, with the day) so a power cut doesn't
+   hide billed time.
+2. **Node sensor stuck, silently.** The node only recovers the I²C bus, it never re-initialises
+   the SHT after repeated errors. During a simulation the base logs nothing when the node reports
+   sensor errors. Outside one it would raise `room-lost` after 5 min. To do: soft-reset / re-begin
+   the sensor after N errors on the node; base event `node_sensor_error`; show it in the sim banner.
+   Watch the OLED (ERRORE SENSORE) on the next run.
+3. **Warm start.** A run that should show comfort at steady state needs ≥ 6 h of model time first
+   (start in the morning, or add a pre-conditioning option to `sim start`).
+4. **USB.** Keep the boards on a powered hub, and disable USB selective suspend / sleep on the PC
+   for the night. The first open of COM3 from Windows reset the CYD once (see the note above).
+5. **Heltec link.** 1237 of 1302 reports ACKed (95 %) since 11:04, including the base reflashes.
+   OK for now, check again on the next run.
+
+**Tooling added after this run (base fw 0.9):** console `ls` / `cat` and `tools/bench/pull_sd.py`.
+The first version of `cat` rebooted the base through the loop watchdog (10 s) on an 80 kB file.
+It now feeds the watchdog per chunk. Verified: the full 300 kB `/log` pulled with no reboot.
