@@ -74,6 +74,30 @@ survives a base restart; after one, any seq of the stored boot is accepted once)
 echo the telemetry's (boot, seq) and HELLO_ACK the HELLO's nonce. Without `TM_NET_KEY` a public
 default key is used and both sides print a warning at boot.
 
+**Boot counter gone back (v2.1, base fw 0.10 / node fw 0.4).** A node whose flash was wiped or
+that was swapped restarts its boot counter at 1, and the strict freshness rule would ignore it
+for ever. The HELLO_ACK now carries a random `base_nonce` (appended field; an older node ignores
+it, an older base sends a short frame and the node reads 0). The node sends it back in its
+telemetry as two `kBaseNonce` readings (low and high 16 bits) until a report is ACKed. The base
+accepts a telemetry with an *older* (boot, seq) only if it carries the nonce of the HELLO_ACK it
+just sent to that node (`tmp::checkFreshness` → `Accept::Reset`, unit-tested): only a node that
+heard our answer can know it, so a recorded old frame still cannot be replayed. The per-node boot
+counters are stored together with the node list ("nodes2" in NVS; the v1 "nodes"/"boots" pair is
+migrated once).
+
+**Health readings (node fw 0.4).** `kSensorErrors` (index 0 = failed reads in a row, index 1 =
+failed reports since boot), `kBatteryPct` (0–100, with `battery_mv` in the header; only when a
+battery is measured and calibrated, see the node's `bat` command), `kBaseNonce` (above). The base
+shows them on SISTEMA, in `/api/status` → `node_info`, in the minute log (`node_bat_mv`,
+`node_bat_pct`, `node_sensor_err`, `node_err`, `node_err_total`) and writes "room node: SENSOR
+ERROR" / "sensor ok again" / "room node restarted" lines into events.csv.
+
+**Commands (`TM_CMD`).** `kCmdIdentify` (blink 10 s), `kCmdReboot`, `kCmdForget`, `kCmdOta`
+(base fw 0.10: the node joins the base's Wi-Fi with `TM_AP_PASS` and downloads
+`http://192.168.4.1/fw/<image>.bin` from the base's SD card; see `firmware/src/node/ota.h`).
+A command is sent right after the ACK of the node's next report. It is not acknowledged, so
+reboot and OTA are repeated on up to three reports until the node's boot counter changes.
+
 Message types: `TM_HELLO` (node → broadcast, pairing/discovery), `TM_HELLO_ACK` (base → node:
 base MAC, channel, net_id), `TM_TELEMETRY`, `TM_ACK`, `TM_CMD` (base → node, e.g. "identify:
 blink", "reboot", "enter OTA"), later `TM_LOG` (node diagnostics).

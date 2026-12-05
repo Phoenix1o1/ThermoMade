@@ -1,4 +1,5 @@
 // Unit tests for tmc::Plant (simulated apartment) and Controller::restoreLearned.
+#include <cstdio>
 #include <unity.h>
 #include "tm_controller.h"
 #include "tm_plant.h"

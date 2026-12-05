@@ -18,6 +18,11 @@ struct SampleRec {
     uint8_t src, mode, period, boost, valve, reason, limp, hum, arrival;
     int8_t rssi, light;
     bool room_ok, base_ok;
+    // health and detection (fw 0.10)
+    float chip_c;
+    uint16_t cpu_mhz, node_bat_mv, node_err, node_err_total;
+    int8_t node_bat_pct;
+    uint8_t held, window, limp_profile, node_sensor_err;
     // bench simulation (sim.h): the line goes to /log/sim-YYYY-MM-DD.csv with these columns
     bool sim;
     uint8_t sim_ambient, sim_valve;
@@ -39,18 +44,25 @@ struct LogItem {
 };
 
 QueueHandle_t g_q = nullptr;
+SemaphoreHandle_t g_sd_mtx = nullptr;   // the logger task and the console read-back (ls/cat) share the card
 SPIClass g_spi(VSPI);
 volatile bool g_ok = false;
 std::atomic<uint32_t> g_dropped{0};
+std::atomic<uint32_t> g_beat_ms{0};     // logger task heartbeat (sdOk() is false if it hangs)
 char g_last_day[16] = "";
+// Files that got their header in this boot: a new firmware may add columns, so the first line
+// after a boot repeats the header (tools/analysis/tm_logs.py reads repeated headers by name).
+char g_hdr_done[4][40] = {};
 
 constexpr const char* kSampleHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
-    "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct\n";
+    "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total\n";
 // simulated minutes: same columns, then the model's (never mixed with the real days)
 constexpr const char* kSimHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
     "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total,"
     "sim_ambient,sim_air,sim_mass,sim_return,sim_out,sim_power_w,sim_valve,sim_open_s,sim_heat_kwh,real_room\n";
 constexpr const char* kEventHeader = "unix,local,uptime_s,event,a,b,x,y\n";
 
@@ -68,6 +80,7 @@ const char* eventName(tmc::EventType t) {
         case tmc::EventType::DayRollover: return "day";
         case tmc::EventType::Boot: return "boot";
         case tmc::EventType::Arrival: return "arrival";
+        case tmc::EventType::Window: return "window";
     }
     return "?";
 }
@@ -106,7 +119,19 @@ bool appendLine(const char* path, const char* header, const char* line) {
     File f = SD.open(path, FILE_APPEND);
     if (!f) return false;
     bool ok = true;
-    if (f.size() == 0 && header) ok = f.print(header) == strlen(header);
+    bool need_hdr = header && f.size() == 0;
+    if (header && !need_hdr) {   // existing file: repeat the header once per boot
+        need_hdr = true;
+        for (auto& h : g_hdr_done)
+            if (strcmp(h, path) == 0) need_hdr = false;
+    }
+    if (need_hdr) {
+        ok = f.print(header) == strlen(header);
+        bool stored = false;
+        for (auto& h : g_hdr_done)
+            if (!stored && (h[0] == 0 || strcmp(h, path) == 0)) { strncpy(h, path, sizeof h - 1); stored = true; }
+        if (!stored) { memmove(g_hdr_done[0], g_hdr_done[1], sizeof g_hdr_done - sizeof g_hdr_done[0]); strncpy(g_hdr_done[3], path, 39); }
+    }
     ok = ok && f.print(line) == strlen(line);
     f.close();
     return ok;
@@ -168,7 +193,7 @@ bool write(const LogItem& it) {
     rotateLogs();
     char local[24];
     localStamp(it.unix, local, sizeof local);
-    char line[400];
+    char line[512];
     if (it.kind == Kind::Sample) {
         const SampleRec& s = it.s;
         char day[16] = "notime";
@@ -193,6 +218,14 @@ bool write(const LogItem& it) {
                  static_cast<unsigned long>(s.billed_today_s), static_cast<unsigned long>(s.pulses_today), s.alarms,
                  s.limp, s.hum, dew, s.rssi, s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s),
                  s.arrival, lp);
+        {   // fw 0.10 columns (before the simulation's)
+            const size_t n = strlen(line) - 1;
+            char bp[8] = "", bm[8] = "";
+            if (s.node_bat_pct >= 0) snprintf(bp, sizeof bp, "%d", s.node_bat_pct);
+            if (s.node_bat_mv) snprintf(bm, sizeof bm, "%u", s.node_bat_mv);
+            snprintf(line + n, sizeof line - n, ",%u,%u,%u,%.1f,%u,%s,%s,%u,%u,%u\n", s.held, s.window, s.limp_profile,
+                     static_cast<double>(s.chip_c), s.cpu_mhz, bm, bp, s.node_sensor_err, s.node_err, s.node_err_total);
+        }
         char path[40];
         if (s.sim) {
             const size_t n = strlen(line) - 1;   // replace the newline with the model's columns
@@ -269,6 +302,64 @@ bool saveTime() {
     return SD.rename(kTimeTmp, kTimeFile);
 }
 
+// One pass of the logger task, with the card mutex held.
+void taskStep(bool got, const LogItem& it, uint32_t* last_try, uint32_t* last_time_save) {
+    if (!g_ok && millis() - *last_try >= 60000u) {
+        *last_try = millis();
+        g_ok = mount();
+        if (g_ok) restoreTime();
+    }
+    if (g_ok && millis() - *last_time_save >= kTimeSaveMs) {
+        *last_time_save = millis();
+        if (!saveTime()) {
+            unmount();
+            *last_try = millis();
+            return;
+        }
+    }
+    if (!got || !g_ok) return;   // no card: the line is dropped
+    if (!write(it)) {
+        unmount();
+        *last_try = millis();
+    }
+}
+
+// Standard CRC-32 (zlib / Python zlib.crc32), for the console read-back.
+uint32_t crc32z(const uint8_t* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t k = 0; k < n; ++k) {
+        c ^= p[k];
+        for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+bool safePath(const char* p) { return p && p[0] == '/' && !strstr(p, ".."); }
+
+uint32_t crc32Update(uint32_t c, const uint8_t* p, size_t n) {   // c = running ~crc
+    for (size_t k = 0; k < n; ++k) {
+        c ^= p[k];
+        for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return c;
+}
+
+// console 'put' state (one transfer at a time, console task only)
+struct PutState {
+    bool active = false;
+    char path[64] = "";
+    char part[72] = "";
+    uint32_t size = 0, pos = 0, crc = 0xFFFFFFFFu, last_ms = 0;
+    File f;
+} g_put;
+
+int hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 void task(void*) {
     uint32_t last_try = millis();
     uint32_t last_time_save = millis();
@@ -276,24 +367,10 @@ void task(void*) {
     LogItem it;
     for (;;) {
         const bool got = xQueueReceive(g_q, &it, pdMS_TO_TICKS(5000)) == pdTRUE;
-        if (!g_ok && millis() - last_try >= 60000u) {
-            last_try = millis();
-            g_ok = mount();
-            if (g_ok) restoreTime();
-        }
-        if (g_ok && millis() - last_time_save >= kTimeSaveMs) {
-            last_time_save = millis();
-            if (!saveTime()) {
-                unmount();
-                last_try = millis();
-                continue;
-            }
-        }
-        if (!got || !g_ok) continue;   // no card: the line is dropped
-        if (!write(it)) {
-            unmount();
-            last_try = millis();
-        }
+        g_beat_ms = millis();
+        xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+        taskStep(got, it, &last_try, &last_time_save);
+        xSemaphoreGive(g_sd_mtx);
     }
 }
 
@@ -306,6 +383,7 @@ namespace logger {
 
 void begin() {
     g_q = xQueueCreate(24, sizeof(LogItem));
+    g_sd_mtx = xSemaphoreCreateMutex();
     g_ok = mount();
     if (!g_ok) Serial.println("[log] no SD card: logging disabled (retry every minute)");
     xTaskCreatePinnedToCore(task, "logger", 6144, nullptr, 1, nullptr, 0);
@@ -347,6 +425,19 @@ void sample(const Snapshot& snap) {
     s.node_age_s = snap.node_age_s;
     s.arrival = st.arrival ? 1 : 0;
     s.light = snap.light_pct;
+    s.held = st.held ? 1 : 0;
+    s.window = st.window_open ? 1 : 0;
+    s.limp_profile = st.limp_profile ? 1 : 0;
+    s.chip_c = snap.chip_c;
+    s.cpu_mhz = snap.cpu_mhz;
+    s.node_bat_pct = -1;
+    if (snap.node.valid) {
+        s.node_bat_mv = snap.node.battery_mv;
+        s.node_bat_pct = snap.node.battery_pct;
+        s.node_sensor_err = snap.node.sensor_error ? 1 : 0;
+        s.node_err = snap.node.err_streak;
+        s.node_err_total = snap.node.err_total;
+    }
     const SimView& v = snap.sim;
     s.sim = v.active;
     if (v.active) {
@@ -384,7 +475,164 @@ void text(const char* line, uint32_t unix_utc) {
     post(it);
 }
 
-bool sdOk() { return g_ok; }
+// Card mounted AND the task alive (it wakes at least every 5 s; a write stuck on a dying card
+// shows up here as "SD error" instead of a silent gap in the log).
+bool sdOk() { return g_ok && (g_beat_ms == 0 || millis() - g_beat_ms < 60000u); }
+
+bool lockCard(uint32_t wait_ms) {
+    if (!g_sd_mtx || !g_ok) return false;
+    if (xSemaphoreTake(g_sd_mtx, pdMS_TO_TICKS(wait_ms)) != pdTRUE) return false;
+    if (!g_ok) { xSemaphoreGive(g_sd_mtx); return false; }
+    return true;
+}
+void unlockCard() { xSemaphoreGive(g_sd_mtx); }
 uint32_t dropped() { return g_dropped; }
+
+void putBegin(const char* path, uint32_t size) {
+    if (!safePath(path) || strlen(path) >= sizeof g_put.path - 6) { Serial.println("ERR bad path"); return; }
+    if (!lockCard(2000)) { Serial.println("ERR no SD card / busy"); return; }
+    if (g_put.f) g_put.f.close();
+    g_put = PutState{};
+    strncpy(g_put.path, path, sizeof g_put.path - 1);
+    snprintf(g_put.part, sizeof g_put.part, "%s.part", path);
+    // create the folder chain (/fw/x.bin -> /fw)
+    char dir[64];
+    strncpy(dir, path, sizeof dir - 1);
+    dir[sizeof dir - 1] = 0;
+    for (char* s = dir + 1; (s = strchr(s, '/')) != nullptr; ++s) {
+        *s = 0;
+        SD.mkdir(dir);
+        *s = '/';
+    }
+    SD.remove(g_put.part);
+    g_put.f = SD.open(g_put.part, FILE_WRITE);
+    unlockCard();
+    if (!g_put.f) { Serial.printf("ERR cannot create %s\n", g_put.part); return; }
+    g_put.active = true;
+    g_put.size = size;
+    g_put.last_ms = millis();
+    Serial.printf("READY %s %lu\n", path, static_cast<unsigned long>(size));
+}
+
+void putChunk(uint32_t off, const char* hex, uint32_t crc) {
+    if (!g_put.active) { Serial.println("ERR no put in progress"); return; }
+    if (off != g_put.pos) { Serial.printf("ERR offset, expected %lu\n", static_cast<unsigned long>(g_put.pos)); return; }
+    static uint8_t buf[300];
+    size_t n = 0;
+    for (const char* h = hex; h[0] && h[1] && n < sizeof buf; h += 2) {
+        const int a = hexVal(h[0]), b = hexVal(h[1]);
+        if (a < 0 || b < 0) { Serial.println("ERR hex"); return; }
+        buf[n++] = static_cast<uint8_t>(a << 4 | b);
+    }
+    if (n == 0 || crc32z(buf, n) != crc) { Serial.println("ERR crc"); return; }   // the tool sends the line again
+    if (!lockCard(2000)) { Serial.println("ERR SD busy"); return; }
+    const bool ok = g_put.f.write(buf, n) == n;
+    unlockCard();
+    if (!ok) { Serial.println("ERR write (card full?)"); return; }
+    g_put.crc = crc32Update(g_put.crc, buf, n);
+    g_put.pos += static_cast<uint32_t>(n);
+    g_put.last_ms = millis();
+    Serial.printf("OK %lu\n", static_cast<unsigned long>(g_put.pos));
+}
+
+void putEnd(uint32_t crc) {
+    if (!g_put.active) { Serial.println("ERR no put in progress"); return; }
+    g_put.active = false;
+    if (!lockCard(2000)) { Serial.println("ERR SD busy"); return; }
+    g_put.f.close();
+    const bool ok = g_put.pos == g_put.size && ~g_put.crc == crc;
+    if (ok) {
+        SD.remove(g_put.path);
+        SD.rename(g_put.part, g_put.path);
+    } else {
+        SD.remove(g_put.part);
+    }
+    unlockCard();
+    if (ok) Serial.printf("DONE %s %lu\n", g_put.path, static_cast<unsigned long>(g_put.pos));
+    else Serial.printf("ERR file check failed (%lu of %lu bytes, crc %08lx)\n", static_cast<unsigned long>(g_put.pos),
+                       static_cast<unsigned long>(g_put.size), static_cast<unsigned long>(~g_put.crc));
+}
+
+void list(const char* dir) {
+    if (!safePath(dir)) { Serial.println("ERR path must start with /"); return; }
+    if (!g_sd_mtx) { Serial.println("ERR logger not started"); return; }
+    xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+    if (!g_ok) {
+        xSemaphoreGive(g_sd_mtx);
+        Serial.println("ERR no SD card");
+        return;
+    }
+    File d = SD.open(dir);
+    if (!d || !d.isDirectory()) {
+        if (d) d.close();
+        xSemaphoreGive(g_sd_mtx);
+        Serial.printf("ERR not a directory: %s\n", dir);
+        return;
+    }
+    unsigned n = 0;
+    for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+        Serial.printf("LS %s %lu%s\n", f.name(), static_cast<unsigned long>(f.size()), f.isDirectory() ? " dir" : "");
+        f.close();
+        ++n;
+        feedLoopWDT();
+    }
+    d.close();
+    xSemaphoreGive(g_sd_mtx);
+    Serial.printf("OK %u entries in %s\n", n, dir);
+}
+
+// Hex lines "D <offset> <hex> <crc32>", so console lines from other tasks that land in between
+// cannot corrupt the copy: tools/bench/pull_sd.py keeps only lines whose CRC matches and asks
+// again from the first missing offset. The card is locked one 512-byte chunk at a time, so the
+// logger task is never held up for long. The size is taken at the start (a log may still grow).
+void dump(const char* path, uint32_t from) {
+    if (!safePath(path)) { Serial.println("ERR path must start with /"); return; }
+    if (!g_sd_mtx) { Serial.println("ERR logger not started"); return; }
+    static uint8_t buf[512];
+    static char hex[2 * sizeof buf + 1];
+    uint32_t size = 0, pos = from;
+    bool first = true;
+    for (;;) {
+        // Runs inside one loop() call: a large file takes longer than the loop watchdog
+        // (enableLoopWDT, 10 s), which rebooted the base on the first pull (2026-12-04).
+        feedLoopWDT();
+        xSemaphoreTake(g_sd_mtx, portMAX_DELAY);
+        if (!g_ok) {
+            xSemaphoreGive(g_sd_mtx);
+            Serial.println("ERR no SD card");
+            return;
+        }
+        File f = SD.open(path, FILE_READ);
+        if (!f || f.isDirectory()) {
+            if (f) f.close();
+            xSemaphoreGive(g_sd_mtx);
+            Serial.printf("ERR cannot open %s\n", path);
+            return;
+        }
+        if (first) size = static_cast<uint32_t>(f.size());
+        size_t n = 0;
+        if (pos < size && f.seek(pos)) {
+            const uint32_t want = size - pos < sizeof buf ? size - pos : sizeof buf;
+            n = f.read(buf, want);
+        }
+        f.close();
+        xSemaphoreGive(g_sd_mtx);
+        if (first) {
+            Serial.printf("FILE %s %lu\n", path, static_cast<unsigned long>(size));
+            first = false;
+        }
+        if (n == 0) break;
+        static const char* kHex = "0123456789abcdef";
+        for (size_t k = 0; k < n; ++k) {
+            hex[2 * k] = kHex[buf[k] >> 4];
+            hex[2 * k + 1] = kHex[buf[k] & 15];
+        }
+        hex[2 * n] = 0;
+        Serial.printf("D %lu %s %08lx\n", static_cast<unsigned long>(pos), hex,
+                      static_cast<unsigned long>(crc32z(buf, n)));
+        pos += static_cast<uint32_t>(n);
+    }
+    Serial.printf("END %s %lu\n", path, static_cast<unsigned long>(pos));
+}
 
 }  // namespace logger

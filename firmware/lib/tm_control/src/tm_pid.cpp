@@ -33,7 +33,7 @@ double Pid::update(double sp, double meas, double dt, double u_max) {
     d_term_ = -p.kp * p.td_s * dm_;
     const double u_unsat = p_term_ + i_ + d_term_;
     const double abs_e = e < 0.0 ? -e : e;
-    if (abs_e <= p.i_band_c && !coast_ && !(u_unsat >= u_max && e > 0.0)) {
+    if (integrate_ && abs_e <= p.i_band_c && !coast_ && !(u_unsat >= u_max && e > 0.0)) {
         i_ += p.kp * dt / p.ti_s * e;
     }
     i_ = clamp01(i_);

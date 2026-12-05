@@ -15,6 +15,8 @@ struct NodeView {
     Link link = Link::Unpaired;
     uint8_t channel = 0;
     bool identify = false;   // base asked "which one is it?": blink
+    int8_t bat_pct = -1;     // battery charge, -1 = no battery / not calibrated
+    bool updating = false;   // firmware update starting
     // What the base reported in its last ACK (valid only when `base` is true and the link is ok)
     bool base = false;
     bool base_t_ok = false;

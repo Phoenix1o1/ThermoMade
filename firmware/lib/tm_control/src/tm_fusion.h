@@ -1,6 +1,7 @@
 // TermoMade control library — sensor validation and fusion (docs/04 §1).
 //  * each sensor: plausibility window + median-of-3 (rejects single spikes, follows real steps)
-//  * room node: stale after STALE_S without a frame
+//  * room node: stale after STALE_S without a frame (alarm, no learning); its last value still
+//    controls the heating until HOLD_S ("validity time", default 20 min), then it is lost
 //  * CYD (base) sensor: its offset vs the room node is learned slowly while the room is steady
 //    and the CYD is not self-heating (screen off); it joins the fusion once learned
 //  * disagreement alarm: |room - base_corrected| > DISAGREE for DISAGREE_S -> room only
@@ -24,8 +25,11 @@ private:
 struct FusionOut {
     TempSource src = TempSource::None;
     double t_c = 0.0;            // control temperature (valid if src != None)
-    bool room_ok = false;
+    bool room_ok = false;        // usable for control: fresh, or held within HOLD_S
     bool base_ok = false;
+    bool room_fresh = false;     // a frame within STALE_S (alarms, learning, disagreement)
+    bool base_fresh = false;
+    bool held = false;           // t_c comes from a held (old) reading only: PI integral frozen
     double t_room = 0.0;         // filtered room node temperature
     double rh_room = -1.0;       // room humidity, -1 if unknown
     double t_base_raw = 0.0;     // filtered CYD sensor temperature
@@ -35,6 +39,7 @@ struct FusionOut {
     bool offset_ready = false;
     bool disagree = false;
     uint32_t room_age_ms = UINT32_MAX;
+    uint32_t base_age_ms = UINT32_MAX;
 };
 
 class Fusion {
@@ -48,6 +53,9 @@ public:
     // until it has been learned again.
     void resetOffset() { offset_ = 0.0; learned_s_ = 0.0; disagree_acc_s_ = 0.0; }
 
+    // Drop the room reading now (e.g. a bench simulation fed model values): the next real frame
+    // starts a fresh median and slope.
+    void forgetRoom() { have_room_ = false; room_med_.reset(); slope_init_ = false; }
     // New room-node frame. rh < 0 = no humidity sensor.
     void onRoom(uint32_t now_ms, double t_c, double rh);
     // New CYD sensor reading (ok=false on read error).

@@ -101,6 +101,9 @@ bool loadKeyed(Settings& s) {
     }
     getPlain(pr, "sched", &s.schedule);
     getPlain(pr, "touch", &s.touch);
+    getPlain(pr, "led", &s.led);
+    s.eco_cpu = pr.getUChar("eco_cpu", s.eco_cpu);
+    s.wifi_tx_qdbm = pr.getUChar("wifi_tx", s.wifi_tx_qdbm);
     s.screen_timeout_s = pr.getUChar("scr_to", s.screen_timeout_s);
     s.brightness = pr.getUChar("bri", s.brightness);
     s.brightness_min = pr.getUChar("bri_min", s.brightness_min);
@@ -150,6 +153,10 @@ Settings load() {
     if (s.brightness_min < 1 || s.brightness_min > s.brightness) s.brightness_min = 12;
     s.auto_brightness = s.auto_brightness ? 1 : 0;
     if (s.ap_channel < 1 || s.ap_channel > 13) s.ap_channel = 1;
+    if (s.wifi_tx_qdbm < 8 || s.wifi_tx_qdbm > 78) s.wifi_tx_qdbm = 44;
+    if (s.led.bright == 0) s.led.bright = 60;
+    if (s.led.period_ms < 400 || s.led.period_ms > 10000) s.led.period_ms = 1200;
+    if (s.led.pulse_ms < 100 || s.led.pulse_ms > s.led.period_ms) s.led.pulse_ms = s.led.period_ms / 3;
     if (s.net_id == 0) {
         s.net_id = static_cast<uint8_t>(1 + esp_random() % 254);
         save(s);
@@ -169,6 +176,9 @@ bool save(const Settings& s) {
     }
     putPlain(pr, "sched", s.schedule);
     putPlain(pr, "touch", s.touch);
+    putPlain(pr, "led", s.led);
+    putByte(pr, "eco_cpu", s.eco_cpu);
+    putByte(pr, "wifi_tx", s.wifi_tx_qdbm);
     putByte(pr, "scr_to", s.screen_timeout_s);
     putByte(pr, "bri", s.brightness);
     putByte(pr, "bri_min", s.brightness_min);
@@ -184,6 +194,10 @@ bool save(const Settings& s) {
 bool loadPersistent(tmc::PersistentState* ps) { return loadBlob("ps", kPsVersion, ps); }
 
 bool savePersistent(const tmc::PersistentState& ps) { return saveBlob("ps", kPsVersion, ps); }
+
+bool loadProfile(tmc::DayProfile::Data* d) { return loadBlob("prof", tmc::DayProfile::kVersion, d); }
+
+bool saveProfile(const tmc::DayProfile::Data& d) { return saveBlob("prof", tmc::DayProfile::kVersion, d); }
 
 void factoryReset() {
     Preferences pr;

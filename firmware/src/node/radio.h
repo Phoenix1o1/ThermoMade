@@ -36,6 +36,11 @@ public:
     bool receive(RxFrame& f, uint32_t wait_ms);
 
     uint16_t nextSeq() { return ++seq_; }
+    // base_nonce of the last HelloAck (0 = none): sent as kBaseNonce readings until the base
+    // ACKs a report, so the base can accept us even if our boot counter went back.
+    uint32_t baseNonce() const { return base_nonce_; }
+    void clearBaseNonce() { base_nonce_ = 0; }
+    void restoreChannel();             // after a Wi-Fi connection (OTA) moved the radio
     uint32_t boot() const { return boot_; }
     void setReportS(uint8_t s);
     void setRole(uint8_t r);
@@ -49,5 +54,10 @@ private:
     Pairing pair_;
     uint16_t seq_ = 0;
     uint32_t boot_ = 0;
+    uint32_t base_nonce_ = 0;
     uint8_t my_mac_[6] = {};
 };
+
+// Small persistent values next to the pairing (kept by 'forget').
+uint32_t storeLoadBatScale();
+void storeSaveBatScale(uint32_t k);

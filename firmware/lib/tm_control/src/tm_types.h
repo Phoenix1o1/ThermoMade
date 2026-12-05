@@ -44,10 +44,12 @@ enum class ValveReason : uint8_t {
     PlantOff = 9,    // outside central-plant hours
     Fault = 10,      // FAIL_OFF policy, sensor lost
     CycleLimit = 11, // MAX_CYCLES_PER_HOUR reached (open deferred)
-    Arrival = 12     // ARRIVO: forced heating after arriving in a cold house
+    Arrival = 12,    // ARRIVO: forced heating after arriving in a cold house
+    WindowOpen = 13  // fast temperature drop: heating paused (window open?)
 };
 
-enum class HumidityAdvice : uint8_t { Unknown = 0, Ok = 1, TooDry = 2, TooHumid = 3 };
+// Steam = humidity rising fast (cooking, shower): ventilate a few minutes. Values are logged: append only.
+enum class HumidityAdvice : uint8_t { Unknown = 0, Ok = 1, TooDry = 2, TooHumid = 3, Steam = 4 };
 
 // Wall-clock information supplied by the firmware (RTC / phone). valid=false when unknown.
 struct WallTime {

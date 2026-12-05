@@ -1,6 +1,7 @@
 // Stand-ins for the parts of the base firmware the UI talks to (queues, radio, logger, light, touch).
 #include <Arduino.h>
 #include <vector>
+#include "led.h"
 #include "light.h"
 #include "logger.h"
 #include "radio_base.h"
@@ -68,6 +69,13 @@ uint16_t rawLive() { return 1790; }
 uint16_t rangeBright() { return 410; }
 uint16_t rangeDark() { return 3650; }
 }  // namespace light
+
+namespace led {
+void begin() {}
+void loop(const Snapshot&, uint32_t) {}
+const char* stateName() { return "idle"; }
+void test(uint8_t, uint8_t, uint8_t, uint32_t) {}
+}  // namespace led
 
 namespace touch {
 void begin(const TouchCal&) {}

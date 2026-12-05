@@ -7,6 +7,7 @@
 // goes through the request queue (small changes) or the schedule mailbox (a whole week).
 #pragma once
 #include <Arduino.h>
+#include "radio_base.h"
 #include "settings.h"
 #include "tm_controller.h"
 
@@ -20,7 +21,7 @@ enum class ReqType : uint8_t {
     SetTime,         // u = unix UTC (manual / phone)
     SetParam,        // i = index in kParams, d = value
     SaveNow,         // write settings + learned state to NVS now
-    ResetLearning,   // i bit0 = duty, bit1 = CYD sensor offset
+    ResetLearning,   // i bit0 = duty, bit1 = CYD sensor offset, bit2 = day profile
     Reboot,          // save, then restart
     FactoryReset,    // erase NVS, then restart
     SetScreen,       // i = timeout s, v[0] = max brightness, v[1] = min brightness, v[2] = auto (<0: keep)
@@ -29,6 +30,9 @@ enum class ReqType : uint8_t {
     SetLimpLevel,    // d = manual duty with no valid temperature: <0 automatic, 0 valve closed, 0.1..0.3
     SetProfile,      // i = heating profile 0 ECO, 1 BALANCED, 2 PERFORMANCE (the three recovery_* together)
     Sim,             // bench simulation (sim.h): i = SimCmd, d = start temperature (NaN = auto) / offset K
+    ResumeWindow,    // "window closed": end an open-window pause now
+    SetLed,          // v[0] enabled, v[1] bright, v[2] period ms, v[3] pulse ms, v[4] idle, v[5] night dim (<0: keep)
+    SetPower,        // v[0] eco CPU 0/1, v[1] Wi-Fi power quarter-dBm 8..78 (<0: keep)
 };
 enum class SimCmd : int32_t { Stop = 0, StartReal, StartSynthetic, AmbientReal, AmbientSynthetic, Offset };
 struct Request {
@@ -107,6 +111,9 @@ struct Snapshot {
     uint16_t light_raw = 0;       // LDR ADC reading (higher = darker)
     const char* reset_reason = "";
     SimView sim;                  // bench simulation state
+    radio_base::NodeInfo node;    // room node health (battery, sensor errors, firmware)
+    float chip_c = 0.0f;          // ESP32 die temperature (enclosure heat indicator)
+    uint16_t cpu_mhz = 0;
 };
 
 namespace shared {

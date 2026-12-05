@@ -12,11 +12,18 @@ struct ClimateReading {
 class ClimateSensor {
 public:
     bool begin();
-    ClimateReading read();       // retries internally; ok=false if every attempt failed
+    ClimateReading read();       // retries internally; ok=false if every attempt failed (then escalates)
     const char* name() const;
-    uint32_t errors() const { return errors_; }
+    uint32_t errors() const { return errors_; }            // failed attempts since boot
+    uint32_t streak() const { return streak_; }            // consecutive failed reads (reports)
+    uint32_t failedReports() const { return failed_reports_; }
+    bool needsRestart() const { return streak_ >= 20; }    // 10 min without a reading
 private:
+    ClimateReading readOnce();
+    void escalate();
     uint32_t errors_ = 0;
+    uint32_t streak_ = 0;
+    uint32_t failed_reports_ = 0;
     bool present_ = false;
 };
 

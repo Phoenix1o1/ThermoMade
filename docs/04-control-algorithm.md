@@ -45,6 +45,15 @@ flowchart LR
   uncorrelated noise.
 - **Fallback:** room node lost → `T = T_base_corr` (frozen `off_b`). CYD sensor lost →
   `T = T_room`. Both lost → LIMP (§6).
+- **Validity time (`hold_s`, default 20 min; base fw 0.10).** A sensor that goes silent is
+  "stale" after `STALE_S` (300 s: alarm, no offset learning, no humidity) but its last value
+  stays *usable* until `hold_s`. Priority: a fresh sensor first (fused, room, or CYD with a
+  learned offset), then the held room value, then the held CYD value. While the controller runs
+  on a held value the status says so (`held`, "(stima)" on the screen) and the **integral is
+  frozen** (`PID::setIntegrate(false)`): an old number may steer the valve for a few minutes,
+  but must not teach the learned duty. A short radio gap or a node restart (sensor
+  self-recovery restarts the node after 10 min without a reading) therefore never drops the
+  house into LIMP. `tmc::Fusion`, `FusionOut::{room_fresh, base_fresh, held}`.
 - **EMA filter** with τ_f = 120 s on the fused value: `Tf += dt/(τ_f+dt) · (T − Tf)`.
 - Other policies (bathroom etc.) in [03](03-architecture.md#control-temperature--room-policies).
 
@@ -280,6 +289,19 @@ When no valid control temperature exists ([03](03-architecture.md#failure-modes-
 as usual. Alarm on screen, LED purple, short beep every 10 min. `FAIL_OFF` policy is available
 for summer or if you prefer. Default = LIMP, because an unattended mountain house must not freeze.
 
+**Learned day profile (base fw 0.10).** A thermostat that has run for a few days knows how
+much heat each part of the day needs. `tmc::DayProfile` keeps, for each of the 48 half hours
+of the day, an average of the duty `u` (and the temperature) seen under *normal* conditions:
+fresh sensors, AUTO, no boost/arrival/window pause, not LIMP. A half hour counts only if it was
+watched for at least 20 minutes; its average is an EMA over days (weight max(1/n, 1/7), so about
+the last week). When LIMP starts and the current half hour has been learned on at least
+`profile_min_days` days (default 3), LIMP runs **that half hour's duty** (still clamped to
+`limp_min..limp_max`, 0.30 by default: hard rule 4) instead of the single learned `I`: more in the
+cold early morning, less in the afternoon, as the house actually behaved. `Status::limp_profile`
+says which one runs. The profile is saved to NVS every hour (blob "prof") and kept during a bench
+simulation (the model room must not teach it). Reset: console `reset-learning profile`, web page,
+MANUTENZIONE → AZZERA GIORNATA TIPO.
+
 **Manual level (decided 2026-11-29).** Blind pulses make no sense when someone is in the house and
 can judge the room. While LIMP is active the Home −/+ (and the web page, console `limp`) pick the
 duty by hand: **OFF / 10 / 20 / 30 %** (capped at `limp_max`). OFF is a user OFF: the valve closes
@@ -287,6 +309,24 @@ at once (ON_MIN does not apply, OFF_MIN still does on the next opening). The man
 **not saved**: it is forgotten as soon as a temperature is valid again and at every boot, so a
 later sensor failure in the empty house starts at the automatic learned level again
 (`Controller::setLimpLevel`, `Status::limp_level`).
+
+### 6.3 Open window (base fw 0.10)
+
+`tmc::WindowDetector` samples the control temperature once a minute. If it falls by
+`window_drop_c` (0.6 °C) or more below the warmest reading of the last `window_detect_s`
+(10 min), a window is probably open: heating pauses for `window_pause_min` (20 min). The valve
+is closed as an automatic close (`ValveReason::WindowOpen`, so ON_MIN is honoured; OFF_MIN as
+always), the integral is not touched. The pause ends early when the user taps the info line
+("Chiusa? Tocca qui per riscaldare"), on the web page, or with `window resume`. Slow night
+cooling (0.2 °C per 10 min) never triggers it (unit test). Disabled by `window_detect = 0`, and
+never active in LIMP, OFF or while the sensors are not fresh.
+
+### 6.4 Humidity advice and steam (base fw 0.10)
+
+Besides "too dry" / "too humid" (dew point and RH bands), `HumidityAdvisor::updateAt` looks for a
+**fast rise**: RH up by `rh_steam_rise` (8 points) within 15 minutes = cooking or a shower →
+`HumidityAdvice::Steam` ("Vapore: arieggiare 5 minuti"). It ends when RH falls back near the
+level before the rise, or after 60 minutes. Advice only: the control does not change.
 
 ## 7. Parameters (defaults)
 
@@ -317,6 +357,14 @@ later sensor failure in the empty house starts at the automatic learned level ag
 | `TAU_OFF` | 6 h | 1–24 h | Learning time constant of the CYD sensor offset |
 | `CONT_WARN_S` | 4 h | — | Continuous-ON warning |
 | `BUDGET_MIN_DAY` | 0 (off) | — | Daily billed-minutes alarm |
+| `hold_s` | 1200 s | 0–3600 | Validity time of a silent sensor's last reading (§1); integral frozen while used |
+| `limp_use_profile` | 1 | 0/1 | LIMP follows the learned day profile (§6) |
+| `profile_min_days` | 3 | 1–30 | Days a half hour must have been learned before LIMP uses it |
+| `window_detect` | 1 | 0/1 | Open-window pause (§6.3) |
+| `window_drop_c` | 0.6 °C | 0.2–3 | Drop that means "window open" |
+| `window_detect_s` | 600 s | 120–1800 | Within this time |
+| `window_pause_min` | 20 min | 5–120 | Length of the pause |
+| `rh_steam_rise` | 8 %RH | 3–30 | Fast RH rise in 15 min = steam advice (§6.4) |
 
 All parameters can be edited on the CYD hidden page AVANZATE (and the serial console `set`;
 later the web UI), are stored in NVS. Firmware names, steps and exact clamping ranges:

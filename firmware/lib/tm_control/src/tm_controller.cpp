@@ -12,7 +12,7 @@ uint32_t msToS(uint32_t ms) { return ms == kForeverMs ? UINT32_MAX : (ms + 999u)
 }  // namespace
 
 Controller::Controller()
-    : sched_(WeekSchedule::makeDefault()), fusion_(p_), pid_(p_), fsm_(p_), hum_(p_) {}
+    : sched_(WeekSchedule::makeDefault()), fusion_(p_), pid_(p_), fsm_(p_), hum_(p_), win_(p_) {}
 
 void Controller::begin(uint32_t now_ms, const ControlParams& params, const WeekSchedule& sched,
                        const PersistentState& ps, Mode mode, bool start_unlocked) {
@@ -220,6 +220,19 @@ bool Controller::update(const ControllerInputs& in) {
 
     swapBand(r.sp);
 
+    // ---- open window: a fast drop of a FRESH reading pauses the heating ----
+    const bool fresh_t = fo.room_fresh || (fo.base_fresh && fo.offset_ready);
+    const double t_fresh = fo.room_fresh ? fo.t_room : fo.t_base_corr;
+    const bool window = win_.update(in.now_ms, fresh_t, t_fresh, r.enabled && in.plant_on && !boost_ && !arrival_);
+    if (window != last_window_) {
+        if (window) pushEvent(EventType::Window, 1, 0, static_cast<float>(win_.lastDropC()), static_cast<float>(t_fresh));
+        else pushEvent(EventType::Window, 0, window_by_user_ ? 1 : 0);
+        window_by_user_ = false;
+        last_window_ = window;
+    }
+    // a held (silent sensor) reading may steer, but must not teach the learned duty
+    pid_.setIntegrate(!fo.held);
+
     // ---- algorithm selection ----
     Algo algo = p_.algo;
     if (algo == Algo::AlternateDays) algo = (in.wall.valid && (in.wall.day_number % 2u) == 1u) ? Algo::Classic : Algo::Pulse;
@@ -227,6 +240,7 @@ bool Controller::update(const ControllerInputs& in) {
     // ---- build the valve request ----
     ValveRequest rq;
     bool limp = false;
+    bool limp_profile = false;
     const bool pid_due = pid_acc_ms_ >= static_cast<uint64_t>(p_.tick_s) * 1000u;
 
     if (!r.enabled) {
@@ -249,6 +263,12 @@ bool Controller::update(const ControllerInputs& in) {
         rq.close_reason = why;
         u_ = 1.0;
         pid_.resetFilter();   // the PI restarts from the current reading when the forced phase ends
+    } else if (window && have_t) {
+        // paused: no demand. Not a forced close: ON_MIN still applies to a pulse in progress.
+        rq.demand = false;
+        rq.close_reason = ValveReason::WindowOpen;
+        u_ = 0.0;
+        pid_.resetFilter();   // the PI restarts from the reading after the pause
     } else if (!have_t) {
         if (grace) {
             rq.demand = false;
@@ -260,10 +280,16 @@ bool Controller::update(const ControllerInputs& in) {
             u_ = 0.0;
         } else if (p_.fail_policy == FailPolicy::Limp) {
             limp = true;
-            // open-loop at the learned steady-state duty of the current band, or the user's level
+            // open-loop: the user's level; else the learned day profile for this half hour (the
+            // house's usual rhythm); else the learned steady-state duty of the current band.
+            // Always capped at limp_max (hard rule 4).
             const double learned = pid_.i();
-            u_ = limp_level_ > 0.0 ? clampD(limp_level_, 0.0, p_.limp_max)
-                                   : clampD(learned > 0.0 ? learned : p_.limp_default, p_.limp_min, p_.limp_max);
+            double prof = 0.0;
+            limp_profile = limp_level_ <= 0.0 && p_.limp_use_profile && !band_away_ && in.wall.valid &&
+                           profile_.duty(in.wall.minute / 30, p_.profile_min_days, &prof);
+            if (limp_level_ > 0.0) u_ = clampD(limp_level_, 0.0, p_.limp_max);
+            else if (limp_profile) u_ = clampD(prof, p_.limp_min, p_.limp_max);
+            else u_ = clampD(learned > 0.0 ? learned : p_.limp_default, p_.limp_min, p_.limp_max);
             const PulseTargets t = pulseTargets(p_, u_);
             rq.demand = t.demand;
             rq.on_target_ms = t.on_ms;
@@ -305,6 +331,11 @@ bool Controller::update(const ControllerInputs& in) {
 
     const bool open = fsm_.step(in.now_ms, rq);
 
+    // ---- learned day profile: only normal closed-loop control on a fresh reading ----
+    const bool normal = have_t && !fo.held && r.enabled && in.plant_on && !boost_ && !arrival_ && !window &&
+                        !limp && algo == Algo::Pulse && !band_away_;
+    profile_.step(in.wall.valid ? in.wall.minute / 30 : -1, normal, u_, T, static_cast<double>(dt) / 1000.0);
+
     // ---- counters ----
     if (in.wall.valid) {
         if (!have_day_) {
@@ -316,7 +347,9 @@ bool Controller::update(const ControllerInputs& in) {
             }
             restore_.counters_day = 0;
         }
-        else if (in.wall.day_number != day_) {
+        else if (in.wall.day_number < day_) {
+            day_ = in.wall.day_number;   // clock set back (correction): same billing day, keep the counters
+        } else if (in.wall.day_number != day_) {
             pushEvent(EventType::DayRollover, 0, 0, static_cast<float>(static_cast<double>(billed_ms_today_) / 60000.0),
                       static_cast<float>(pulses_today_));
             day_ = in.wall.day_number;
@@ -348,9 +381,9 @@ bool Controller::update(const ControllerInputs& in) {
     }
     if (have_t) limp_level_ = -1.0;   // a sensor is back: the next fault starts automatic again
 
-    // ---- humidity ----
+    // ---- humidity (with steam detection) ----
     double rh = fo.rh_room;
-    hum_.update(fo.t_room, rh);
+    hum_.updateAt(in.now_ms, fo.t_room, rh);
 
     // ---- status ----
     st_.fusion = fo;
@@ -374,6 +407,11 @@ bool Controller::update(const ControllerInputs& in) {
     st_.coast = pid_.coasting();
     st_.limp = limp;
     st_.limp_level = limp_level_;
+    st_.limp_profile = limp && limp_profile;
+    st_.held = have_t && fo.held;
+    st_.window_open = window;
+    st_.window_left_s = win_.leftS(in.now_ms);
+    st_.profile_slots = profile_.slotsKnown(p_.profile_min_days);
     st_.waiting_sensors = grace;
     st_.valve_open = open;
     st_.reason = fsm_.reason();
@@ -388,8 +426,8 @@ bool Controller::update(const ControllerInputs& in) {
     st_.uptime_ms = uptime_ms_;
 
     uint16_t al = 0;
-    if (!fo.room_ok && !grace) al |= kAlarmRoomLost;
-    if (!fo.base_ok && !grace) al |= kAlarmBaseLost;
+    if (!fo.room_fresh && !grace) al |= kAlarmRoomLost;
+    if (!fo.base_fresh && !grace) al |= kAlarmBaseLost;
     if (!have_t && !grace && r.enabled) al |= kAlarmNoSensor;
     if (fo.disagree) al |= kAlarmDisagree;
     if (r.time_unknown) al |= kAlarmTimeUnknown;
@@ -409,7 +447,14 @@ void Controller::setLimpLevel(double u) {
     else limp_level_ = u > 1.0 ? 1.0 : u;           // capped at limp_max when used
 }
 
-void Controller::resetLearning(bool duty, bool offset) {
+void Controller::resumeWindow() {
+    if (!win_.paused()) return;
+    window_by_user_ = true;
+    win_.resume();
+}
+
+void Controller::resetLearning(bool duty, bool offset, bool profile) {
+    if (profile) profile_.clear();
     if (duty) {
         i_band_[0] = i_band_[1] = -1.0;
         pid_.setI(p_.i0);
@@ -435,8 +480,10 @@ PersistentState Controller::persistent() const {
         ps.billed_today_s = static_cast<uint32_t>(billed_ms_today_ / 1000u);
         ps.pulses_today = pulses_today_;
     } else {
-        ps = PersistentState{ps.i_comfort, ps.i_away, ps.base_offset, ps.offset_learned_s,
-                             restore_.counters_day, restore_.billed_today_s, restore_.pulses_today};   // date not known yet: keep what was stored
+        // date not known yet: keep the counters that were stored
+        ps.counters_day = restore_.counters_day;
+        ps.billed_today_s = restore_.billed_today_s;
+        ps.pulses_today = restore_.pulses_today;
     }
     return ps;
 }

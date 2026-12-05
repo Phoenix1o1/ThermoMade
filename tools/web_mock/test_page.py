@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Browser test of the base's web page against the mock API (needs: pip install playwright,
-playwright install chromium). Starts the mock itself. Usage: test_page.py [--shots DIR]"""
+"""Browser test of the base's web page against the mock API (needs: pip install playwright, then
+playwright install chromium — or an installed Microsoft Edge / Chrome is used). Starts the mock
+itself. Usage: test_page.py [--shots DIR]"""
 import json, os, subprocess, sys, tempfile, time, urllib.request
 from playwright.sync_api import sync_playwright
 
@@ -8,22 +9,65 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8097
 U = f"http://localhost:{PORT}"
 shots = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
-srv = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_server.py"), str(PORT)], stdout=subprocess.DEVNULL)
+
+
+def mock(c, v=None):
+    data = f"c={c}" + ("" if v is None else f"&v={v}")
+    urllib.request.urlopen(urllib.request.Request(U + "/api/cmd", data=data.encode()))
+
+
+def launch(p):
+    try:
+        return p.chromium.launch()
+    except Exception:
+        for ch in ("msedge", "chrome"):
+            try:
+                return p.chromium.launch(channel=ch)
+            except Exception:
+                pass
+        raise
+
+
+srv = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_server.py"), str(PORT), "--boot"], stdout=subprocess.DEVNULL)
 try:
     time.sleep(1.0)
     errs = []
     with sync_playwright() as p:
-        b = p.chromium.launch()
+        b = launch(p)
         pg = b.new_page(viewport={"width": 400, "height": 820}, device_scale_factor=2)
         pg.on("pageerror", lambda e: errs.append(str(e)))
-        pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+        pg.on("console", lambda m: errs.append(m.text) if m.type == "error" and "503" not in m.text else None)
         pg.goto(U)
-        pg.wait_for_timeout(1200)
+        pg.wait_for_timeout(600)
+        assert "avviando" in pg.inner_text("#conn"), pg.inner_text("#conn")   # first polls: 503 starting
+        pg.wait_for_timeout(4200)
+        assert not pg.is_visible("#conn")
         assert pg.inner_text("#t").startswith("19.6"), pg.inner_text("#t")
         assert pg.inner_text("#clock") != "--:--", "phone time not sent"
+        assert "Riscaldamento: chiude tra" in pg.inner_text("#status")
+        assert "Umid. 41%" in pg.inner_text("#rh")
         if shots:
             pg.screenshot(path=os.path.join(shots, "web_home.png"))
+        # setpoint: the shown value must not jump back while the change is in flight
         pg.click("text=+")
+        assert pg.inner_text("#sp") == "20.5°", pg.inner_text("#sp")
+        pg.click("text=+")
+        assert pg.inner_text("#sp") == "21.0°", pg.inner_text("#sp")
+        pg.wait_for_timeout(2500)
+        assert pg.inner_text("#sp") == "21.0°", pg.inner_text("#sp")
+        # open-window pause banner + resume
+        mock("window", 1)
+        pg.wait_for_timeout(2300)
+        assert pg.is_visible("#resume") and "Finestra" in pg.inner_text("#banner"), pg.inner_text("#banner")
+        if shots:
+            pg.screenshot(path=os.path.join(shots, "web_window.png"))
+        pg.click("#resume")
+        pg.wait_for_timeout(1200)
+        assert not pg.is_visible("#banner")
+        mock("held", 1)
+        pg.wait_for_timeout(2300)
+        assert pg.inner_text("#held") == "(stima)" and "muto" in pg.inner_text("#banner")
+        mock("held", 0)
         pg.click("#m3")
         pg.wait_for_timeout(900)
         assert pg.inner_text("#m3") == "ARRIVO"
@@ -31,36 +75,90 @@ try:
         pg.wait_for_timeout(900)
         assert "ARRIVO" in pg.inner_text("#mode")
         pg.click("#off")
-        assert pg.inner_text("#off") == "OK?"
+        assert pg.inner_text("#off") == "Sicuro?"
+        # settings
+        pg.click("text=Impostazioni")
         pg.click("text=Parametri avanzati")
         pg.wait_for_timeout(600)
         inp = pg.locator("#ptab input").nth(1)
         inp.fill("0.8")
         inp.dispatch_event("change")
-        pg.click("text=Impostazioni")
+        pg.wait_for_timeout(300)
+        assert "kp" in pg.inner_text("#toast"), pg.inner_text("#toast")
         pg.select_option("#prof", "0")
         pg.fill("#sd", "07:00")
         pg.click("text=Applica orario")
-        pg.click("text=Sensori")
+        pg.click("summary:has-text('LED di stato')")
+        assert pg.input_value("#lbr") == "40"
+        pg.fill("#lbr", "90")
+        pg.click("text=Applica LED")
+        pg.click("summary:has-text('Risparmio energetico')")
+        pg.fill("#ptx", "11")
+        pg.click("#cfg details:has-text('Risparmio') button")
+        pg.click("summary:has-text('Sensore stanza')")
+        assert "batteria 72%" in pg.inner_text("#nodeinfo"), pg.inner_text("#nodeinfo")
+        assert pg.is_disabled("#otabtn")
         pg.click("#pair")
         pg.wait_for_timeout(900)
         assert "aperto" in pg.inner_text("#pair")
-        pg.click("text=Aggiornamento firmware")
-        f = tempfile.NamedTemporaryFile(suffix=".bin", delete=False)
+        pg.click("summary:has-text('File e aggiornamenti')")
+        pg.wait_for_timeout(600)
+        names = pg.locator("#flist a").all_inner_texts()
+        assert names[0] == "sim-2026-12-04.csv" and "2026-12-05.csv" in names, names
+        assert "path=%2Flog%2F" in pg.get_attribute("#flist a >> nth=0", "href")
+        assert pg.is_disabled("#ubtn") and "bloccati" in pg.inner_text("#otastate")
+        mock("ota")
+        pg.wait_for_timeout(2300)
+        assert not pg.is_disabled("#ubtn")
+        f = tempfile.NamedTemporaryFile(suffix=".bin", prefix="heltec8_new_", delete=False)
         f.write(b"\xe9" + b"\0" * 2000)
         f.close()
+        pg.set_input_files("#uf", f.name)
+        pg.click("#ubtn")
+        pg.wait_for_timeout(1200)
+        assert "Caricato" in pg.inner_text("#umsg"), pg.inner_text("#umsg")
+        assert os.path.basename(f.name) in pg.locator("#flist a").all_inner_texts()
+        pg.click("#sdbtn")
+        assert pg.is_visible("#ask")
+        pg.click("#ask >> text=Sì")
+        pg.wait_for_timeout(500)
+        pg.click("summary:has-text('Sensore stanza')")   # close it again
+        pg.click("summary:has-text('Sensore stanza')")
+        pg.click("#otabtn")
+        pg.click("#ask >> text=Sì")
         pg.set_input_files("#fw", f.name)
         pg.click("#fwbtn")
         pg.wait_for_timeout(800)
         assert "riavvia" in pg.inner_text("#fwmsg"), pg.inner_text("#fwmsg")
-        if shots:
+        pg.click("summary:has-text('Azzera apprendimento')")
+        pg.click("#rl4")
+        assert pg.is_visible("#ask")
+        pg.click("#ask >> text=No")
+        pg.click("#rl4")
+        pg.click("#ask >> text=Sì")
+        pg.wait_for_timeout(800)
+        if shots:   # Impostazioni with only "File e aggiornamenti" open, toast gone
+            pg.evaluate("[].forEach.call(document.querySelectorAll('#cfg details'),d=>{d.open=d.id=='files'})")
+            pg.wait_for_timeout(3600)
             pg.screenshot(path=os.path.join(shots, "web_settings.png"), full_page=True)
+        log = json.load(urllib.request.urlopen(U + "/_log"))
+        sent = [(p_, q.get("c") or q.get("dir") or q.get("name") or "upload") for p_, q in log]
+        for want in [("/api/cmd", "time"), ("/api/cmd", "sp"), ("/api/cmd", "mode"), ("/api/cmd", "arrive"),
+                     ("/api/set", "kp"), ("/api/cmd", "sched"), ("/api/cmd", "profile"), ("/api/cmd", "pair"),
+                     ("/api/cmd", "window_resume"), ("/api/cmd", "led"), ("/api/cmd", "power"), ("/api/cmd", "fw_sd"),
+                     ("/api/cmd", "node_ota"), ("/api/cmd", "reset_learning"), ("/api/upload", "fw"), ("/api/update", "upload")]:
+            assert want in sent, f"missing request {want}; got {sent}"
+        rl = [q for p_, q in log if q.get("c") == "reset_learning"]
+        assert len(rl) == 1 and rl[0]["v"] == "4", rl   # "No" in the confirm box sent nothing
+        led = next(q for p_, q in log if q.get("c") == "led")
+        assert led["br"] == "90" and "v" not in led, led
+        # lost connection: banner after two failed polls
+        srv.terminate()
+        srv.wait()
+        pg.wait_for_timeout(5000)
+        assert "non raggiungibile" in pg.inner_text("#conn"), pg.inner_text("#conn")
         b.close()
-    log = json.load(urllib.request.urlopen(U + "/_log"))
-    sent = [(p, q.get("c") or q.get("name") or "upload") for p, q in log]
-    for want in [("/api/cmd", "time"), ("/api/cmd", "sp"), ("/api/cmd", "mode"), ("/api/cmd", "arrive"),
-                 ("/api/set", "kp"), ("/api/cmd", "sched"), ("/api/cmd", "profile"), ("/api/cmd", "pair"), ("/api/update", "upload")]:
-        assert want in sent, f"missing request {want}; got {sent}"
+    errs = [e for e in errs if "Failed to load resource" not in e and "ERR_CONNECTION_REFUSED" not in e]
     assert not errs, errs
     print("web page test OK:", len(log), "requests")
 finally:

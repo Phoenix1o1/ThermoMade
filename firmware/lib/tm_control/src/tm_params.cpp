@@ -37,6 +37,7 @@ const char* toString(ValveReason r) {
         case ValveReason::PlantOff: return "PLANT_OFF";
         case ValveReason::Fault: return "FAULT";
         case ValveReason::CycleLimit: return "CYCLE_LIMIT";
+        case ValveReason::WindowOpen: return "WINDOW";
         case ValveReason::Arrival: return "ARRIVAL";
     }
     return "?";
@@ -75,6 +76,12 @@ bool sanitize(ControlParams& p) {
     ch |= clampField<uint16_t>(p.arrival_force_min, 0, 240);
     ch |= clampField(p.arrival_stop_c, 0.5, 10.0);
     ch |= clampField<uint32_t>(p.stale_s, 60, 1800);
+    ch |= clampField<uint32_t>(p.hold_s, 0, 3600);
+    ch |= clampField<uint8_t>(p.profile_min_days, 1, 30);
+    ch |= clampField(p.window_drop_c, 0.2, 3.0);
+    ch |= clampField<uint32_t>(p.window_detect_s, 120, 1800);
+    ch |= clampField<uint16_t>(p.window_pause_min, 5, 120);
+    ch |= clampField(p.rh_steam_rise, 3.0, 30.0);
     ch |= clampField(p.w_room, 0.0, 1.0);
     ch |= clampField(p.tau_offset_s, 600.0, 48 * 3600.0);
     ch |= clampField(p.offset_learn_max_slope_c_h, 0.05, 5.0);

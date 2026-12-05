@@ -27,6 +27,9 @@ enum Kind : uint8_t {
     kPipeReturnT = 4, // degC x100
     kOutdoorT = 5,    // degC x100
     kOutdoorRH = 6,   // %RH x100
+    kSensorErrors = 7, // consecutive failed reads of the climate sensor (index 0), lifetime count (index 1, saturating)
+    kBaseNonce = 8,   // echo of HelloAck.base_nonce: index 0 = low 16 bits, 1 = high 16 bits (see Hello below)
+    kBatteryPct = 9,  // battery charge estimate, % (battery_mv carries the voltage)
 };
 
 enum NodeType : uint8_t { kNodeRoom = 1, kNodeOutdoor = 2, kNodePipe = 3 };
@@ -47,7 +50,8 @@ enum : uint8_t { kFlagRetry = 1u << 0 };
 // Ack time sources (best last)
 enum TimeSrc : uint8_t { kTimeNone = 0, kTimeNodeRtc = 1, kTimePhone = 2 };
 
-enum CmdCode : uint8_t { kCmdIdentify = 1, kCmdReboot = 2, kCmdForget = 3 };
+// kCmdOta: join the base's Wi-Fi AP and fetch http://192.168.4.1/fw/<node file>.bin (base fw >= 0.10)
+enum CmdCode : uint8_t { kCmdIdentify = 1, kCmdReboot = 2, kCmdForget = 3, kCmdOta = 4 };
 
 #pragma pack(push, 1)
 struct Header {
@@ -80,6 +84,11 @@ struct HelloAck {              // base -> node
     uint8_t channel;
     uint8_t role;
     uint32_t nonce;            // = the HELLO's
+    // v2.1 (older nodes ignore it, older bases send 0): a random number the node echoes in its
+    // telemetry (kBaseNonce) until ACKed. It lets the base accept a node whose boot counter went
+    // BACK (memory wiped, board swapped) without opening a replay hole: only a node that just got
+    // this HelloAck can know it.
+    uint32_t base_nonce;
 };
 
 struct Telemetry {             // node -> base, unicast
@@ -167,5 +176,17 @@ inline bool isNewer(uint32_t boot, uint16_t seq, uint32_t last_boot, uint16_t la
     if (boot != last_boot) return boot > last_boot;
     return static_cast<int16_t>(static_cast<uint16_t>(seq - last_seq)) > 0;
 }
+
+// Replay guard of the base for one node. pending_nonce = base_nonce of the last HelloAck sent to
+// it (0 = none). Duplicate = the same frame again (retransmission: ACK again, don't count twice).
+// Reset = an older (boot, seq) that echoes pending_nonce: the node lost its boot counter.
+struct Freshness {
+    bool valid = false;        // last_boot/last_seq known (false after a base restart)
+    uint32_t last_boot = 0;
+    uint16_t last_seq = 0;
+    uint32_t pending_nonce = 0;
+};
+enum class Accept : uint8_t { Fresh, Duplicate, Reset, Old };
+Accept checkFreshness(const Freshness& f, uint32_t boot, uint16_t seq, bool has_nonce, uint32_t nonce);
 
 }  // namespace tmp

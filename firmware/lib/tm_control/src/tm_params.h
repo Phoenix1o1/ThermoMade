@@ -47,7 +47,8 @@ struct ControlParams {
     double arrival_stop_c = 2.0;       // ...ends early once T >= setpoint - this
 
     // --- sensors / fusion ---
-    uint32_t stale_s = 300;         // node silent -> lost
+    uint32_t stale_s = 300;         // node silent -> alarm, no learning
+    uint32_t hold_s = 1200;         // ...its last reading still controls until then ("validity time")
     double w_room = 0.7;            // fusion weight of the room node
     double tau_offset_s = 6 * 3600.0;
     double offset_learn_max_slope_c_h = 0.5;
@@ -63,6 +64,14 @@ struct ControlParams {
     double limp_min = 0.05;
     double limp_max = 0.30;
     double limp_default = 0.15;
+    bool limp_use_profile = true;   // LIMP follows the learned day profile (duty per half hour) once known
+    uint8_t profile_min_days = 3;   // days of normal running per half hour before the profile is used
+
+    // --- open window: fast temperature drop -> heating paused ---
+    bool window_detect = true;
+    double window_drop_c = 0.6;     // drop within window_detect_s that means "window open"
+    uint32_t window_detect_s = 600;
+    uint16_t window_pause_min = 20; // heating paused this long (ends early when the user resumes)
 
     // --- classic thermostat (A/B) ---
     Algo algo = Algo::Pulse;
@@ -76,6 +85,7 @@ struct ControlParams {
     double rh_low = 35.0;
     double rh_high = 60.0;
     double rh_hyst = 3.0;
+    double rh_steam_rise = 8.0;     // %RH rise within 15 min = cooking / shower -> "ventilate" advice
 
     // calibration of the room node's reading (added to every sample), e.g. against a reference thermometer
     double room_offset_c = 0.0;

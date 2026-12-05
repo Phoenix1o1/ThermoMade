@@ -25,7 +25,8 @@ bool same(const NodeView& a, const NodeView& b) {
     return a.sensor_ok == b.sensor_ok && a.link == b.link && a.channel == b.channel && a.identify == b.identify &&
            tenths(a.t_c) == tenths(b.t_c) && static_cast<int>(a.rh) == static_cast<int>(b.rh) && a.base == b.base &&
            a.base_t_ok == b.base_t_ok && tenths(a.base_t_c) == tenths(b.base_t_c) &&
-           tenths(a.base_sp_c) == tenths(b.base_sp_c) && a.valve == b.valve && a.mode == b.mode;
+           tenths(a.base_sp_c) == tenths(b.base_sp_c) && a.valve == b.valve && a.mode == b.mode &&
+           a.bat_pct / 5 == b.bat_pct / 5 && a.updating == b.updating;
 }
 
 const char* modeWord(uint8_t m) {   // same words as the thermostat screen
@@ -55,6 +56,7 @@ void drawSensor(const NodeView& v, int dx) {
     }
     g_oled.setFont(u8g2_font_6x10_tr);
     if (!v.sensor_ok) snprintf(buf, sizeof buf, "ERRORE SENSORE");
+    else if (v.link == Link::Ok && v.bat_pct >= 0) snprintf(buf, sizeof buf, "base ok  batt. %d%%", v.bat_pct);
     else if (v.link == Link::Ok) snprintf(buf, sizeof buf, "base ok  (canale %u)", v.channel);
     else if (v.link == Link::NoAnswer) snprintf(buf, sizeof buf, "base non risponde");
     else snprintf(buf, sizeof buf, "non accoppiato");
@@ -120,7 +122,11 @@ void show(const NodeView& v, uint32_t now_ms) {
     const int dx = static_cast<int>((now_ms / 60000u) % 4u);   // slow drift against burn-in
 
     g_oled.clearBuffer();
-    if (blink) g_oled.drawBox(0, 0, 128, 32);
+    if (v.updating) {
+        g_oled.setFont(u8g2_font_6x10_tr);
+        g_oled.drawStr(dx, 14, "AGGIORNAMENTO...");
+        g_oled.drawStr(dx, 28, "non spegnere");
+    } else if (blink) g_oled.drawBox(0, 0, 128, 32);
     else if (page == 1) drawBase(v, dx);
     else drawSensor(v, dx);
     g_oled.sendBuffer();

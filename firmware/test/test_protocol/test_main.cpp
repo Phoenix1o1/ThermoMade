@@ -152,6 +152,31 @@ static void test_freshness() {
     TEST_ASSERT_TRUE(isNewer(1, 2, 1, 65530));     // seq wrapped
 }
 
+static void test_freshness_nonce_reset() {
+    Freshness f;
+    f.valid = true;
+    f.last_boot = 50;
+    f.last_seq = 100;
+    TEST_ASSERT_EQUAL(int(Accept::Fresh), int(checkFreshness(f, 50, 101, false, 0)));
+    TEST_ASSERT_EQUAL(int(Accept::Duplicate), int(checkFreshness(f, 50, 100, false, 0)));
+    TEST_ASSERT_EQUAL(int(Accept::Old), int(checkFreshness(f, 1, 5, false, 0)));         // counter wiped, no nonce
+    TEST_ASSERT_EQUAL(int(Accept::Old), int(checkFreshness(f, 1, 5, true, 1234)));       // no HelloAck sent yet
+    f.pending_nonce = 0xA5A5F00Du;
+    TEST_ASSERT_EQUAL(int(Accept::Old), int(checkFreshness(f, 1, 5, true, 1234)));       // wrong nonce (replay)
+    TEST_ASSERT_EQUAL(int(Accept::Reset), int(checkFreshness(f, 1, 5, true, 0xA5A5F00Du)));
+    Freshness fresh;                                                                        // after a base restart
+    fresh.last_boot = 50;
+    TEST_ASSERT_EQUAL(int(Accept::Fresh), int(checkFreshness(fresh, 50, 1, false, 0)));
+    TEST_ASSERT_EQUAL(int(Accept::Old), int(checkFreshness(fresh, 49, 1, false, 0)));
+    // a short (v2.0) HelloAck still validates, with base_nonce = 0
+    HelloAck a = {};
+    initHeader(a.h, kHelloAck, 7, 1);
+    a.base_nonce = 99;
+    HelloAck c = {};
+    TEST_ASSERT_EQUAL(int(kHelloAck), int(validate(reinterpret_cast<uint8_t*>(&a), int(offsetof(HelloAck, base_nonce)), 7, &c, sizeof c)));
+    TEST_ASSERT_EQUAL_UINT32(0, c.base_nonce);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_sizes);
@@ -163,5 +188,6 @@ int main(int, char**) {
     RUN_TEST(test_siphash_vector);
     RUN_TEST(test_seal_unseal);
     RUN_TEST(test_freshness);
+    RUN_TEST(test_freshness_nonce_reset);
     return UNITY_END();
 }

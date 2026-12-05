@@ -1,6 +1,7 @@
 # tools/analysis — SD-card log analysis
 
-`tm_logs.py` reads the base station's `/log/*.csv` files (copy the SD card's `log` folder to the PC).
+`tm_logs.py` reads the base station's `/log/*.csv` files (copy the SD card's `log` folder to the PC,
+or pull it over USB with `python tools/bench/pull_sd.py COM3 --out <logdir>`, base fw ≥ 0.9).
 Needs Python 3 with numpy and matplotlib.
 
 ```bash
