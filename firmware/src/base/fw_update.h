@@ -1,8 +1,9 @@
 // TermoMade base — firmware update from the SD card, and the rollback guard for every update.
 //
 // Update from the card: put the new image on the SD card as /fw/base_cyd.bin (web page "Carica
-// file", or take the card out and copy it), then SISTEMA -> AGGIORNA FW + "dalla scheda", the web
-// page, or `update [/fw/file.bin]` on the console. The image is checked by the Update library and
+// file", tools/bench/push_sd.py over USB, or take the card out and copy it), then open the update
+// window on the device (MANUTENZIONE -> AGGIORNA BASE) and press "Aggiorna termostato dalla scheda
+// SD" on the web page, or type `update [/fw/file.bin]` on the console (no window needed there). The image is checked by the Update library and
 // only a complete, valid one is activated; the reboot goes through the control task (valve closes,
 // settings saved, 5 min boot pause).
 //

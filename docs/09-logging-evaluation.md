@@ -14,6 +14,14 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
   4 boost, 5 limp, 6 target reached, 7 no demand, 12 arrival, ...). `humidity`: 1 ok, 2 too dry,
   3 too humid. `arrival`: 1 while ARRIVO's forced hour runs. `light_pct`: room light 0–100 %
   from the CYD's LDR (empty until its scale is learned).
+- **Since base fw 0.10** ten more columns follow `light_pct`: `held` (1 = control on a held
+  reading, docs/04 §1), `window` (open-window pause), `limp_profile` (LIMP follows the day
+  profile), `chip_c` (ESP32 die temperature: heat in the box), `cpu_mhz` (80 while the screen is
+  off with eco on), `node_bat_mv`, `node_bat_pct` (empty without a measured battery),
+  `node_sensor_err`, `node_err` (failed reads in a row), `node_err_total`. `humidity` can also be
+  4 = steam. In the simulation files they come before the `sim_*` columns. The first line written
+  to a file after every boot repeats the header, so a day file that spans a firmware update is
+  still read correctly (`tm_logs.py` reads columns by header name).
 - Empty fields for sensors that are missing or invalid.
 - Without a valid clock the lines go to `/log/notime.csv` (the `uptime_s` column still orders them).
 - During a bench simulation ([14](14-bench-test.md)) the lines go to `/log/sim-YYYY-MM-DD.csv`
@@ -40,12 +48,15 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
 x = u, y = temperature), `mode` (a = new, b = previous), `setpoint` (x = value), `source`,
 `arrival` (a = 1 forced hour starts, 0 ends; x = temperature),
 `limp_on`/`limp_off`, `alarm_on`/`alarm_off` (a = bit), `day` (x = billed minutes, y = pulses of
-the day that ended), `boot`, and free `text` lines (boot reason, time set, schedule changed,
-learning reset, restart).
+the day that ended), `window` (a = 1 pause starts, 0 ends; x = drop °C), `boot`, and free `text`
+lines (boot reason, time set, schedule changed, learning reset, restart, room node sensor error /
+ok again / restarted, firmware update from SD, new firmware confirmed).
 
-Note: the daily counters survive a reboot on the same day (saved every 30 min with the learned
-state, so up to 30 min can be missing after a power cut). The SD files are the source of truth
-for totals.
+Note: the daily counters survive a reboot on the same day. Since base fw 0.10 they are saved
+within a minute of every valve close (and every 30 min), so a power cut loses at most the
+minute in progress; during a bench simulation the counters are saved live too (only the learned
+values stay frozen). Bench run 1 lost 2 h of counters because the whole learned state, counters
+included, was frozen during the simulation. The SD files are the source of truth for totals.
 
 ### Daily summary (`/log/summary.csv`, one row per day) — planned
 

@@ -25,6 +25,11 @@
 | D29 | Room sensor part | SHT31-D is fine (build `node_sht31`); DS3231 confirmed |
 | D30 | Warm-up style | **Selectable profile ECO / BALANCED / PERFORMANCE, default BALANCED** (far from the setpoint: valve open; close: pulses). Costs ~7 billed hours more than ECO per cold arrival, same on ordinary days ([04 §5.0](04-control-algorithm.md)) |
 | D24 | Light sensing | **CYD's own LDR** (GPIO 34), sampled with the screen dark, self-learning scale → auto-brightness + log. No extra sensor (a BH1750 on the room node only if calibrated lux is ever needed) |
+| D32 | Sensor gaps | **Validity time 20 min** (`hold_s`): a silent sensor's last value keeps controlling (integral frozen, "(stima)"), then LIMP; LIMP follows the **learned day profile** (48 half hours, after 3 days) capped at 0.30 (2026-12-05, [04 §1, §6](04-control-algorithm.md)) |
+| D33 | Open window / steam | **Pause heating 20 min** on a 0.6 °C drop in 10 min (tap to resume); steam = advice only (2026-12-05, [04 §6.3–6.4](04-control-algorithm.md)) |
+| D34 | Status LED | CYD RGB LED on the back (or a WS2812 on a free pin): red fault, amber warning, cyan window, orange heartbeat while heating, blue breath idle; all adjustable, can be switched off (2026-12-05, `led.h`) |
+| D35 | Remote updates (offline) | Base: web upload, or from the SD card (`/fw/base_cyd.bin`), always with the on-device 10-min window and bootloader rollback (confirmed after 2 min). Node: OTA from the base's SD card over the base's Wi-Fi (`node ota`). Web page replaceable from `/www/index.html` (2026-12-05) |
+| D36 | Heat in the enclosure | CPU 80 MHz while the screen is off, Wi-Fi TX power setting (11 dBm default), chip temperature logged (2026-12-05) |
 | — | Extra requirements | Night setback schedule, Android app for the parents, screen off after 30 s, 2-part OpenSCAD box on the 503 box with PSU inside |
 
 ### Still open
@@ -84,10 +89,14 @@
       OFF_MIN / ON_MIN / pulses-per-hour / setback / recovery / billed = model**, ended by a USB
       power event ([14 run 1](14-bench-test.md#run-1--2026-12-03-1643--2026-12-04-1104-184-h)).
       DS18B20 still not wired on the bench (`base-lost` alarm)
-- [ ] Follow-ups of bench run 1: persist `billed_today_s` / `pulses_today` across reboots (lost at
-      every reboot today); node: re-init the SHT after repeated errors (sensor went silent ~16 h
-      until a power cycle); base: log/alarm node sensor errors also during a simulation; sim
-      warm-up before judging steady comfort; rerun with the PC logger and `sim stop` restore check
+- [x] Follow-ups of bench run 1 (base fw 0.10 / node fw 0.4, 2026-12-05): billed counters saved
+      live (the loss came from the simulation's frozen state, not from RAM-only counters); node
+      sensor self-recovery + error counters; base logs node sensor errors/restarts
+- [ ] Still open from run 1: sim warm-up before judging steady comfort; rerun with the PC logger
+      and the `sim stop` restore check; a bench run of fw 0.10 (window pause, held readings, LED)
+- [x] Base fw 0.10: validity time, day profile for LIMP, open-window pause, steam advice, status
+      LED, power saving, node health/battery, OTA (web, SD, node), rollback guard, console
+      `put` + `tools/bench/push_sd.py`, `tools/ota/tm_ota.py`. Node OTA verified on the bench
 - [x] Base fw 0.9: console `ls` / `cat` + `tools/bench/pull_sd.py` (SD logs over USB, CRC-checked)
 - [x] **Base v0.3: web page + JSON API** (status, controls, all parameters, schedule, screen; the phone sets the clock). Tested in a browser against a mock API, not on hardware
 - [x] Time from the phone (web page) — until then: console `time` once, then

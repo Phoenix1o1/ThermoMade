@@ -6,12 +6,14 @@ valve and fuses its own temperature sensor with a **wireless room node** (which 
 clock). A small **Android app** lets the family control it over the house's own Wi-Fi. Fully
 offline: no internet on site. Bathroom/outdoor sensors can be added later.
 
-> Status (2026-12-04): **base fw 0.9 running on the real CYD**, Heltec room node paired (signed
-> ESP-NOW). First overnight **bench simulation** (model room driven by the real relay, 18.4 h)
-> kept every hard rule, and its billed time matched the model to the second
-> ([docs/14 run log](docs/14-bench-test.md#run-log)). Next: the run-1 follow-ups (billed counter across reboots,
-> node sensor recovery), a second run, then the enclosure and installation. Open decisions: D13
-> (neutral in the 503 box?), D23 (planned return).
+> Status (2026-12-05): **base fw 0.10 / node fw 0.4 on the bench** (see [HANDOFF.md](HANDOFF.md)).
+> First overnight bench simulation (18.4 h) kept every hard rule
+> ([docs/14 run log](docs/14-bench-test.md#run-log)); its follow-ups are done: billed counters saved
+> live, node sensor self-recovery, sensor validity time and a learned day profile for LIMP,
+> open-window pause, steam advice, status LED, power saving, node battery, and offline remote
+> updates (web, SD card, node OTA from the base). Next: web API check on the real base, bench
+> run 2, then the enclosure and installation. Open decisions: D13 (neutral in the 503 box?),
+> D23 (planned return).
 
 ## The idea in one paragraph
 
@@ -75,6 +77,7 @@ firmware/           PlatformIO monorepo: base (CYD), room node, libraries, tests
 android/            parents' app (Phase 3)
 hardware/           wiring, enclosures (OpenSCAD), datasheets (Phase 0+)
 CLAUDE.md           context for AI-assisted sessions
+HANDOFF.md          state of the last session: what was done, verified, and what to do next
 ```
 
 ## Quick start (simulator)

@@ -13,7 +13,8 @@ updated without the laptop joining the base's Wi-Fi and without taking the card 
 
 Protocol: 'put <path> <size>' -> READY; 'P <offset> <hex> <crc32>' -> OK <next> (a line that
 fails is sent again); 'putend <crc32>' -> DONE. The file is written as <path>.part and renamed
-only when its size and CRC match. About 4 KB/s at 115200 baud (a node image in ~2 min).
+only when its size and CRC match. Under Git Bash set MSYS_NO_PATHCONV=1 (it rewrites /fw/...).
+About 4 KB/s at 115200 baud (a node image in ~2 min).
 """
 import argparse
 import binascii
@@ -85,6 +86,7 @@ def main():
     ap.add_argument("--then", help="console command to run afterwards, e.g. update or 'node ota'")
     a = ap.parse_args()
     con = Console(a.port)
+    con.p.timeout = 0.005   # one reply per line: a long read timeout would dominate (0.9 -> ~4 KB/s)
     dst = a.to or target_name(a.file)
     print(f"{a.file} -> {dst}")
     push(con, a.file, dst)

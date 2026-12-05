@@ -153,15 +153,20 @@ which had cooled to 18.4 °C, and correctly heated it back to 20 °C (relay LED 
 
 **Findings and follow-ups** (also in [10](10-roadmap.md)):
 
-1. **Billed counter is RAM-only.** `billed_today_s` / `pulses_today` restart at 0 after any
-   reboot (117.6 min / 36 pulses lost on Home and in the 12-04 `day` event at 11:04). The SD
-   per-minute log still has everything. Persist them (NVS, with the day) so a power cut doesn't
-   hide billed time.
-2. **Node sensor stuck, silently.** The node only recovers the I²C bus, it never re-initialises
-   the SHT after repeated errors. During a simulation the base logs nothing when the node reports
-   sensor errors. Outside one it would raise `room-lost` after 5 min. To do: soft-reset / re-begin
-   the sensor after N errors on the node; base event `node_sensor_error`; show it in the sim banner.
-   Watch the OLED (ERRORE SENSORE) on the next run.
+1. **Billed counter lost at the reboot** (117.6 min / 36 pulses missing on Home and in the 12-04
+   `day` event at 11:04; the SD per-minute log still has everything). *Corrected diagnosis
+   (2026-12-05):* the counters ARE persisted (NVS, every 30 min, with the day number), but during
+   a simulation the base saved the learned state frozen at `sim start`, counters included, so the
+   reboot restored the counters of 19:05. **Fixed in base fw 0.10:** during a simulation only the
+   learned values stay frozen, the counters are saved live, and every valve close schedules a
+   save within a minute.
+2. **Node sensor stuck, silently.** The node only recovered the I²C bus, it never re-initialised
+   the SHT after repeated errors, and during a simulation the base logged nothing. **Fixed in node
+   fw 0.4 / base fw 0.10:** escalating self-recovery on the node (SHT break + soft reset + I²C
+   general-call reset at 3 failed reports, I²C restart at 6, again at 12/15, node restart at 20 =
+   10 min), error counters in every report, base log lines "room node: SENSOR ERROR" / "sensor ok
+   again" / "room node restarted", SISTEMA and the web page show the counters. Meanwhile the base
+   keeps using the last reading for `hold_s` (20 min), so a restart that cures it costs nothing.
 3. **Warm start.** A run that should show comfort at steady state needs ≥ 6 h of model time first
    (start in the morning, or add a pre-conditioning option to `sim start`).
 4. **USB.** Keep the boards on a powered hub, and disable USB selective suspend / sleep on the PC

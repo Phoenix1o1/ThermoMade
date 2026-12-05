@@ -136,6 +136,34 @@ a power cut.
 - Power-cycle the base: valve stays closed for 5 min; the time comes back from the node RTC.
 - Check `/log/YYYY-MM-DD.csv` on a PC.
 
+## 6. Updates without the USB cable (base fw 0.10, node fw 0.4)
+
+Every path needs the **update window** opened on the thermostat itself (MANUTENZIONE → AGGIORNA
+BASE, 10 min; or `ota` on the USB console). Nothing comes from the internet.
+
+| What | How |
+|---|---|
+| Base, from the phone/laptop | Web page → Impostazioni → File e aggiornamenti → upload `firmware.bin`; or `python tools/ota/tm_ota.py base firmware/.pio/build/base_cyd/firmware.bin` (laptop on the base's Wi-Fi) |
+| Base, from the SD card | Copy the image to `/fw/base_cyd.bin` (web upload, `tools/ota/tm_ota.py put`, `tools/bench/push_sd.py COM3 <bin> --to /fw/base_cyd.bin` over USB, or the card in a PC), then web "Aggiorna termostato dalla scheda SD" or console `update` |
+| Room node | Put its image on the card as `/fw/<env>.bin` (e.g. `/fw/heltec8_sht31.bin`; `push_sd.py` and `tm_ota.py node` name it from the build folder), then console `node ota`, web "Aggiorna sensore" or MANUTENZIONE → AGGIORNA SENSORE. The node joins the base's Wi-Fi (build it with the same `secrets.h`), downloads, restarts (OLED: AGGIORNAMENTO). Verified on the bench 2026-12-05 |
+| Web page only | Upload `index.html` to `/www` (the built-in page stays at `/?builtin=1`) |
+
+Rollback: a base image installed over the air runs "on trial" (status line `FIRMWARE ON TRIAL`,
+`fw_trial` in `/api/status`) and is confirmed after 2 min of normal running; if it crashes or
+hangs before, the next reset goes back to the previous firmware. Images flashed over USB are not
+affected.
+
+Under Git Bash set `MSYS_NO_PATHCONV=1` before passing `/fw/...` paths to the Python tools.
+
+### Node battery (Heltec WiFi Kit 8 / D1 mini)
+
+The node reads its battery on A0 once per report. The divider differs between boards, so
+calibrate once with a multimeter on the battery: node console `bat` (raw value), then
+`bat cal 3987` (mV measured now). Until calibrated, or with no battery (USB only, raw ≈ 0),
+nothing is reported. On the bench Heltec (USB, no battery) `bat` reads raw 2: not calibrated yet.
+If your Heltec revision has no divider from the battery to A0, add one (e.g. 1 MΩ / 220 kΩ, A0
+max 1 V) before calibrating.
+
 ## Open points to confirm (also in docs/10)
 
 | | Default in the code | Confirm |

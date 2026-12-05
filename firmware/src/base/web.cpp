@@ -268,7 +268,7 @@ void handleCmd(AsyncWebServerRequest* rq) {
         }
         ok = shared::postRequest(r, 0);
     } else if (!strcmp(c, "node_ota") || !strcmp(c, "fw_sd")) {
-        if (web::updateWindowLeftS() == 0) return reply(rq, false, "enable updates on the thermostat first (SISTEMA -> AGGIORNA FW)");
+        if (web::updateWindowLeftS() == 0) return reply(rq, false, "enable updates on the thermostat first (MANUTENZIONE -> AGGIORNA BASE)");
         if (!strcmp(c, "node_ota")) {
             ok = radio_base::sendCommand(tmp::kCmdOta);
             return reply(rq, ok, ok ? "sent: the sensor updates after its next report (1-2 min)" : "no room sensor paired");
@@ -355,7 +355,7 @@ void handleFile(AsyncWebServerRequest* rq) {
 
 // POST /api/upload?dir=fw|www, multipart field "file": saved as /<dir>/<filename>.
 void uploadDone(AsyncWebServerRequest* rq) {
-    if (g_up_denied) rq->send(403, "application/json", "{\"ok\":false,\"msg\":\"enable updates on the thermostat first (SISTEMA -> AGGIORNA FW)\"}");
+    if (g_up_denied) rq->send(403, "application/json", "{\"ok\":false,\"msg\":\"enable updates on the thermostat first (MANUTENZIONE -> AGGIORNA BASE)\"}");
     else reply(rq, g_up_ok, g_up_msg[0] ? g_up_msg : (g_up_ok ? "saved" : "upload failed"));
     g_up_denied = false;
     g_up_ok = false;
@@ -431,7 +431,7 @@ void begin() {
         "/api/update", HTTP_POST,
         [](AsyncWebServerRequest* rq) {
             const bool ok = g_ota_ok && Update.isFinished() && !Update.hasError();
-            if (g_ota_denied) reply(rq, false, "update not enabled: SISTEMA -> AGGIORNA FW on the thermostat");
+            if (g_ota_denied) reply(rq, false, "update not enabled: MANUTENZIONE -> AGGIORNA BASE on the thermostat");
             else reply(rq, ok, ok ? "update written, restarting" : "update failed, old firmware kept");
             g_ota_denied = false;
             if (ok) post(ReqType::Reboot);
@@ -441,7 +441,7 @@ void begin() {
             if (index == 0) {
                 Update.abort();   // drop a previous broken upload
                 g_ota_denied = web::updateWindowLeftS() == 0 || fw_update::busy();
-                if (g_ota_denied) Serial.println("[ota] upload REFUSED: not enabled on the device (SISTEMA -> AGGIORNA FW)");
+                if (g_ota_denied) Serial.println("[ota] upload REFUSED: not enabled on the device (MANUTENZIONE -> AGGIORNA BASE)");
                 g_ota_ok = !g_ota_denied && len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
                 Serial.printf("[ota] upload started: %s\n", g_ota_ok ? "ok" : "REJECTED (not an ESP32 image?)");
             }

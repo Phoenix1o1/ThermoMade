@@ -117,7 +117,7 @@ pre,.pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
   <div class="row"><button id="pair" onclick="cmd('pair')">Accoppia sensore (60 s)</button></div>
   <p class="dim">I sensori non hanno una pagina propria: parlano solo con il termostato. Per accoppiare: premi qui, poi
   accendi o resetta il sensore entro 60 s. La correzione del sensore stanza è il parametro <b>room_offset_c</b>.</p>
-  <p class="dim"><b>Aggiorna sensore</b>: prima abilita gli aggiornamenti sul termostato (SISTEMA → AGGIORNA FW), poi carica in
+  <p class="dim"><b>Aggiorna sensore</b>: prima abilita gli aggiornamenti sul termostato (MANUTENZIONE → AGGIORNA BASE), poi carica in
   <b>/fw</b> (sezione “File e aggiornamenti”) il file del sensore, per esempio <b>heltec8_sht31.bin</b>. Il sensore lo
   scarica dal termostato da solo.</p>
   <div class="row"><button id="otabtn" onclick="nodeOta()">Aggiorna sensore</button></div>
@@ -224,7 +224,7 @@ function render(){const s=S;if(!s)return;
  $('pair').className=s.pairing?'on':'';$('pair').textContent=s.pairing?'Accoppiamento aperto…':'Accoppia sensore (60 s)';
  const win=s.ota_left_s>0;['otabtn','ubtn','sdbtn','fwbtn'].forEach(i=>{$(i).disabled=!win});
  $('otastate').textContent=win?'Caricamenti e aggiornamenti abilitati ancora per '+Math.ceil(s.ota_left_s/60)+' min':
-  'Caricamenti e aggiornamenti bloccati: sul termostato premi SISTEMA → AGGIORNA FW (resta aperto 10 minuti).';
+  'Caricamenti e aggiornamenti bloccati: sul termostato premi MANUTENZIONE → AGGIORNA BASE (resta aperto 10 minuti).';
  $('learn').textContent='Il termostato impara da solo: quanto aprire senza sensori, la correzione del suo sensore interno ('+
   (s.offset==null?'-':s.offset.toFixed(2)+' °C')+') e la giornata tipo ('+s.profile_slots+' mezz’ore su 48). Azzera solo se qualcosa è cambiato (es. sensore spostato).';
  if(document.activeElement!=$('prof'))$('prof').value=s.profile;
@@ -255,7 +255,7 @@ function sendFile(url,field,f,out,btn){const d=new FormData();d.append(field,f,f
  return tf(url,{method:'POST',body:d},300000).then(r=>r.json()).catch(()=>({ok:false,msg:'errore di collegamento'})).then(r=>{$(btn).disabled=false;return r})}
 function update(){const f=$('fw').files[0];if(!f){toast('Scegli un file',1);return}
  sendFile('/api/update','fw',f,'fwmsg','fwbtn').then(r=>{$('fwmsg').textContent=r.ok?'Fatto: il termostato si riavvia':
-  (r.msg||'').indexOf('update not enabled')==0?'Non abilitato: sul termostato premi SISTEMA → AGGIORNA FW':'Errore: firmware precedente mantenuto ('+r.msg+')'})}
+  (r.msg||'').indexOf('update not enabled')==0?'Non abilitato: sul termostato premi MANUTENZIONE → AGGIORNA BASE':'Errore: firmware precedente mantenuto ('+r.msg+')'})}
 function upload(){const f=$('uf').files[0];if(!f){toast('Scegli un file',1);return}
  if(!/^[A-Za-z0-9_.-]+$/.test(f.name)){toast('Nome del file: solo lettere, numeri e _ . -',1);return}
  const d=$('udir').value;sendFile('/api/upload?dir='+d,'file',f,'umsg','ubtn').then(r=>{$('umsg').textContent=r.ok?'Caricato in /'+d+': '+f.name:'Rifiutato: '+r.msg;

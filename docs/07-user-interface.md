@@ -417,7 +417,7 @@ type is fixed when the node firmware is built; the room reading can be corrected
 
 Protection: the Wi-Fi password only (no PIN yet). Anyone on that Wi-Fi can change settings,
 but **uploads and firmware updates (base or node) are accepted only within 10 minutes of
-SISTEMA → AGGIORNA FW** on the touch screen (or `ota` on the console): flashing needs someone at
+MANUTENZIONE → AGGIORNA BASE** on the touch screen (or `ota` on the console): flashing needs someone at
 the thermostat. The page greys those buttons out while the window is closed.
 
 The page and the touch screen use the same request path into the control task, so the hard
