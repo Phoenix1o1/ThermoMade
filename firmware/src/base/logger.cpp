@@ -336,6 +336,30 @@ uint32_t crc32z(const uint8_t* p, size_t n) {
 
 bool safePath(const char* p) { return p && p[0] == '/' && !strstr(p, ".."); }
 
+uint32_t crc32Update(uint32_t c, const uint8_t* p, size_t n) {   // c = running ~crc
+    for (size_t k = 0; k < n; ++k) {
+        c ^= p[k];
+        for (int b = 0; b < 8; ++b) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return c;
+}
+
+// console 'put' state (one transfer at a time, console task only)
+struct PutState {
+    bool active = false;
+    char path[64] = "";
+    char part[72] = "";
+    uint32_t size = 0, pos = 0, crc = 0xFFFFFFFFu, last_ms = 0;
+    File f;
+} g_put;
+
+int hexVal(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 void task(void*) {
     uint32_t last_try = millis();
     uint32_t last_time_save = millis();
@@ -463,6 +487,71 @@ bool lockCard(uint32_t wait_ms) {
 }
 void unlockCard() { xSemaphoreGive(g_sd_mtx); }
 uint32_t dropped() { return g_dropped; }
+
+void putBegin(const char* path, uint32_t size) {
+    if (!safePath(path) || strlen(path) >= sizeof g_put.path - 6) { Serial.println("ERR bad path"); return; }
+    if (!lockCard(2000)) { Serial.println("ERR no SD card / busy"); return; }
+    if (g_put.f) g_put.f.close();
+    g_put = PutState{};
+    strncpy(g_put.path, path, sizeof g_put.path - 1);
+    snprintf(g_put.part, sizeof g_put.part, "%s.part", path);
+    // create the folder chain (/fw/x.bin -> /fw)
+    char dir[64];
+    strncpy(dir, path, sizeof dir - 1);
+    dir[sizeof dir - 1] = 0;
+    for (char* s = dir + 1; (s = strchr(s, '/')) != nullptr; ++s) {
+        *s = 0;
+        SD.mkdir(dir);
+        *s = '/';
+    }
+    SD.remove(g_put.part);
+    g_put.f = SD.open(g_put.part, FILE_WRITE);
+    unlockCard();
+    if (!g_put.f) { Serial.printf("ERR cannot create %s\n", g_put.part); return; }
+    g_put.active = true;
+    g_put.size = size;
+    g_put.last_ms = millis();
+    Serial.printf("READY %s %lu\n", path, static_cast<unsigned long>(size));
+}
+
+void putChunk(uint32_t off, const char* hex, uint32_t crc) {
+    if (!g_put.active) { Serial.println("ERR no put in progress"); return; }
+    if (off != g_put.pos) { Serial.printf("ERR offset, expected %lu\n", static_cast<unsigned long>(g_put.pos)); return; }
+    static uint8_t buf[300];
+    size_t n = 0;
+    for (const char* h = hex; h[0] && h[1] && n < sizeof buf; h += 2) {
+        const int a = hexVal(h[0]), b = hexVal(h[1]);
+        if (a < 0 || b < 0) { Serial.println("ERR hex"); return; }
+        buf[n++] = static_cast<uint8_t>(a << 4 | b);
+    }
+    if (n == 0 || crc32z(buf, n) != crc) { Serial.println("ERR crc"); return; }   // the tool sends the line again
+    if (!lockCard(2000)) { Serial.println("ERR SD busy"); return; }
+    const bool ok = g_put.f.write(buf, n) == n;
+    unlockCard();
+    if (!ok) { Serial.println("ERR write (card full?)"); return; }
+    g_put.crc = crc32Update(g_put.crc, buf, n);
+    g_put.pos += static_cast<uint32_t>(n);
+    g_put.last_ms = millis();
+    Serial.printf("OK %lu\n", static_cast<unsigned long>(g_put.pos));
+}
+
+void putEnd(uint32_t crc) {
+    if (!g_put.active) { Serial.println("ERR no put in progress"); return; }
+    g_put.active = false;
+    if (!lockCard(2000)) { Serial.println("ERR SD busy"); return; }
+    g_put.f.close();
+    const bool ok = g_put.pos == g_put.size && ~g_put.crc == crc;
+    if (ok) {
+        SD.remove(g_put.path);
+        SD.rename(g_put.part, g_put.path);
+    } else {
+        SD.remove(g_put.part);
+    }
+    unlockCard();
+    if (ok) Serial.printf("DONE %s %lu\n", g_put.path, static_cast<unsigned long>(g_put.pos));
+    else Serial.printf("ERR file check failed (%lu of %lu bytes, crc %08lx)\n", static_cast<unsigned long>(g_put.pos),
+                       static_cast<unsigned long>(g_put.size), static_cast<unsigned long>(~g_put.crc));
+}
 
 void list(const char* dir) {
     if (!safePath(dir)) { Serial.println("ERR path must start with /"); return; }

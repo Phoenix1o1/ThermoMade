@@ -31,6 +31,7 @@ struct NodeEntry {
     bool seq_valid = false;      // last_seq known (false after a base restart)
     uint16_t last_seq = 0;
     uint8_t pending_cmd = 0;     // tmp::CmdCode to send after the next ACK, 0 = none
+    uint8_t cmd_tries = 0;       // reboot/OTA are repeated on the next reports until the node restarts (max 3)
     uint32_t last_rx_ms = 0;
     bool heard = false;
     int8_t rssi = 0;
@@ -290,8 +291,15 @@ void handle(const RxItem& it) {
         ni.err_total = tmp::findReading(u.tel, tmp::kSensorErrors, 1, &v) ? static_cast<uint16_t>(v) : 0;
         ni.rssi = it.rssi;
     }
+    if (new_boot && (n.pending_cmd == tmp::kCmdReboot || n.pending_cmd == tmp::kCmdOta)) n.pending_cmd = 0;   // done
     const uint8_t cmd = n.pending_cmd;
-    n.pending_cmd = 0;
+    // Commands are not acknowledged and one can be lost: reboot / OTA stay pending for up to 3
+    // reports, until the node restarts (new boot counter). Identify and forget go once.
+    const bool repeat = (cmd == tmp::kCmdReboot || cmd == tmp::kCmdOta) && ++n.cmd_tries < 3;
+    if (!repeat) {
+        n.pending_cmd = 0;
+        n.cmd_tries = 0;
+    }
     portEXIT_CRITICAL(&g_mux);
     if (new_boot) saveNodes();                      // once per node restart (boot counter)
     ensurePeer(it.mac);
@@ -389,6 +397,7 @@ bool sendCommand(uint8_t cmd) {
     for (auto& n : g_nodes)
         if (n.used && n.role == tmp::kRoleRoom) {
             n.pending_cmd = cmd;
+            n.cmd_tries = 0;
             any = true;
         }
     portEXIT_CRITICAL(&g_mux);

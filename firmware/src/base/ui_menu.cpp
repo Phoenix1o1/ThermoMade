@@ -1,10 +1,12 @@
 #include "ui_menu.h"
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <time.h>
 #include "base_config.h"
 #include "light.h"
+#include "led.h"
 #include "logger.h"
 #include "param_table.h"
 #include "radio_base.h"
@@ -27,9 +29,9 @@ constexpr uint16_t kBtnOn = 0x04B3;
 constexpr uint16_t kAlarm = 0xC000;
 constexpr uint16_t kHead = 0x18E3;
 
-enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kAdvanced, kSim, kSystem, kPages };
-const char* const kTitles[kPages] = {"STATO", "DATA E ORA", "TEMPERATURE", "ORARIO",
-                                     "SENSORI", "SCHERMO", "AVANZATE", "SIMULAZIONE", "SISTEMA"};
+enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kLed, kAdvanced, kSim, kSystem, kMaint, kPages };
+const char* const kTitles[kPages] = {"STATO",    "DATA E ORA", "TEMPERATURE", "ORARIO",  "SENSORI",     "SCHERMO",
+                                     "LED E RISPARMIO", "AVANZATE", "SIMULAZIONE", "SISTEMA", "MANUTENZIONE"};
 
 enum class Kind : uint8_t { Empty, Text, Adjust, Buttons, Big };
 
@@ -71,7 +73,15 @@ Page g_note_page = kStatus;
 
 struct TimeEdit { int Y = 2026, M = 1, D = 1, h = 12, m = 0, sel = 0; } g_te;
 struct SchedEdit { int day = 390, night = 1350; bool uniform = true; bool touched = false; } g_se;
+// ORARIO: the posted week, until the snapshot shows it (else "NON salvato"); leaving with unsaved edits asks twice
+tmc::WeekSchedule g_sched_sent;
+bool g_sched_waiting = false;
+tmu::Deadline g_sched_wait;
+tmu::Deadline g_leave_until;
 struct ScreenEdit { int timeout = 30, bmax = 180, bmin = 12, autob = 1; tmu::Deadline until; } g_sc;
+// LED E RISPARMIO: pending values (shown until the snapshot catches up); page half 0 = LED, 1 = RISPARMIO
+struct LedEdit { LedCfg led; int eco = 1, wifi = 44; tmu::Deadline until; } g_le;
+int g_led_half = 0;
 int g_adv_off = 0;
 
 // ------------------------------------------------------------------ helpers
@@ -84,13 +94,42 @@ void note(const char* txt) {
 }
 const char* noteFor(Page p) { return (g_note_page == p && active(g_note_until)) ? g_note : nullptr; }
 
-void post(ReqType t, int32_t i = 0, double d = 0.0, uint32_t u = 0) {
+// false = the request queue was full (the page shows "Comando non arrivato: riprova")
+bool postReq(const Request& r) {
+    if (shared::postRequest(r)) return true;
+    note("Comando non arrivato: riprova");
+    return false;
+}
+bool post(ReqType t, int32_t i = 0, double d = 0.0, uint32_t u = 0) {
     Request r;
     r.type = t;
     r.i = i;
     r.d = d;
     r.u = u;
-    if (!shared::postRequest(r)) note("Coda piena: riprova");
+    return postReq(r);
+}
+
+bool sameWeek(const tmc::WeekSchedule& a, const tmc::WeekSchedule& b) {
+    for (uint8_t d = 0; d < 7; ++d)
+        for (uint16_t t = 0; t < 1440; t += 15)
+            if (a.periodAt(d, t) != b.periodAt(d, t)) return false;
+    return true;
+}
+
+// "12 s fa" / "nessun dato"
+void fmtAge(char* out, size_t n, uint32_t age_s) {
+    if (age_s == UINT32_MAX) snprintf(out, n, "nessun dato");
+    else if (age_s < 120u) snprintf(out, n, "%lu s fa", static_cast<unsigned long>(age_s));
+    else if (age_s < 7200u) snprintf(out, n, "%lu min fa", static_cast<unsigned long>(age_s / 60u));
+    else snprintf(out, n, "%lu ore fa", static_cast<unsigned long>(age_s / 3600u));
+}
+
+const char* ledStateIt(const char* st) {
+    static const char* const kMap[][2] = {{"fault", "guasto"},     {"warning", "avviso"}, {"window", "finestra"},
+                                          {"heating", "riscalda"}, {"idle", "riposo"},    {"off", "spento"}};
+    for (const auto& m : kMap)
+        if (!strcmp(st, m[0])) return m[1];
+    return st;
 }
 
 int pidx(const char* name) {
@@ -272,7 +311,11 @@ void enterPage(const Snapshot& s) {
         g_se.touched = false;
     } else if (g_page == kScreen) {
         g_sc.until.clear();
+    } else if (g_page == kLed) {
+        g_le.until.clear();
     }
+    g_sched_waiting = false;
+    g_leave_until.clear();
 }
 
 // ------------------------------------------------------------------- pages
@@ -292,12 +335,15 @@ void buildStatus(const Snapshot& s, Row* r) {
              static_cast<unsigned long>(st.billed_today_s / 60u), static_cast<unsigned long>(st.pulses_today));
     snprintf(r[2].a, sizeof r[2].a, "allarmi 0x%02X%s%s%s", st.alarms, st.limp ? " LIMP" : "",
              st.boost ? " BOOST" : "", st.arrival ? " ARRIVO" : "");
-    snprintf(r[2].b, sizeof r[2].b, "UR %.0f%%  rugiada %.1f C  algo %s", f.rh_room, st.dew_point_c,
-             st.algo_active == tmc::Algo::Classic ? "CLASSIC" : "PULSE");
-    if (s.node_paired)
-        snprintf(r[3].a, sizeof r[3].a, "nodo stanza: %lds fa, %d dBm", s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s),
-                 s.node_rssi);
-    else snprintf(r[3].a, sizeof r[3].a, "nodo stanza: NON accoppiato");
+    if (f.rh_room >= 0)
+        snprintf(r[2].b, sizeof r[2].b, "umid. %.0f%%  rugiada %.1f C  algo %s", f.rh_room, st.dew_point_c,
+                 st.algo_active == tmc::Algo::Classic ? "CLASSIC" : "PULSE");
+    else snprintf(r[2].b, sizeof r[2].b, "umid. --  algo %s", st.algo_active == tmc::Algo::Classic ? "CLASSIC" : "PULSE");
+    char age[16];
+    fmtAge(age, sizeof age, s.node_age_s);
+    if (!s.node_paired) snprintf(r[3].a, sizeof r[3].a, "nodo stanza: NON accoppiato");
+    else if (s.node_age_s == UINT32_MAX) snprintf(r[3].a, sizeof r[3].a, "nodo stanza: nessun dato");
+    else snprintf(r[3].a, sizeof r[3].a, "nodo stanza: %s, %d dBm", age, s.node_rssi);
     char t[24] = "NON IMPOSTATA";
     if (s.time_valid) fmtLocal(t, sizeof t, s.unix_time);
     snprintf(r[3].b, sizeof r[3].b, "ora %s (%s)", t, timeSrcName(s.time_src, true));
@@ -368,15 +414,31 @@ void buildSched(const Snapshot& s, Row* r) {
     snprintf(r[1].a, sizeof r[1].a, "Notte dalle");
     snprintf(r[1].b, sizeof r[1].b, "%02d:%02d", g_se.night / 60, g_se.night % 60);
     adjustRow(r[2], s, "Preriscaldo mattino", pidx("preheat_min"));
+    if (g_sched_waiting) {   // the control task takes the mailbox within 1 s: check that it did
+        if (sameWeek(s.cfg.schedule, g_sched_sent)) {
+            g_sched_waiting = false;
+            g_se.uniform = true;
+            note("Orario salvato per tutti i giorni");
+        } else if (!active(g_sched_wait)) {
+            g_sched_waiting = false;
+            g_se.touched = true;
+            note("Orario NON salvato: riprova APPLICA");
+        }
+    }
     r[3].kind = Kind::Text;
     const char* n = noteFor(kSched);
     if (n) {
         snprintf(r[3].a, sizeof r[3].a, "%s", n);
         r[3].col = kAccent;
+    } else if (g_sched_waiting) {
+        snprintf(r[3].a, sizeof r[3].a, "Salvo l'orario...");
+    } else if (g_se.touched) {
+        snprintf(r[3].a, sizeof r[3].a, "Modifiche NON salvate: premi APPLICA");
+        r[3].col = kAccent;
     } else if (g_se.uniform) {
         snprintf(r[3].a, sizeof r[3].a, "Orario uguale tutti i giorni");
     } else {
-        snprintf(r[3].a, sizeof r[3].a, "Ora: giorni diversi (impostati da console)");
+        snprintf(r[3].a, sizeof r[3].a, "Adesso: giorni diversi (fatti da console)");
         r[3].col = kAccent;
     }
     snprintf(r[3].b, sizeof r[3].b, "APPLICA scrive questo orario lun-dom");
@@ -390,13 +452,16 @@ void buildSensors(const Snapshot& s, Row* r) {
         snprintf(r[0].a, sizeof r[0].a, "Stanza: sensore NON accoppiato");
         r[0].col = kAccent;
     } else if (f.room_ok) {
-        snprintf(r[0].a, sizeof r[0].a, "Stanza: %.2f C  UR %.0f%%", f.t_room, f.rh_room);
+        if (f.rh_room >= 0) snprintf(r[0].a, sizeof r[0].a, "Stanza: %.2f C  umid. %.0f%%", f.t_room, f.rh_room);
+        else snprintf(r[0].a, sizeof r[0].a, "Stanza: %.2f C", f.t_room);
     } else {
         snprintf(r[0].a, sizeof r[0].a, "Stanza: NON risponde");
         r[0].col = kAccent;
     }
-    snprintf(r[0].b, sizeof r[0].b, "dato %lds fa, %d dBm, fonte %s",
-             s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s), s.node_rssi, tmc::toString(f.src));
+    char age[16];
+    fmtAge(age, sizeof age, s.node_age_s);
+    if (s.node_age_s == UINT32_MAX) snprintf(r[0].b, sizeof r[0].b, "nessun dato, fonte %s", tmc::toString(f.src));
+    else snprintf(r[0].b, sizeof r[0].b, "dato %s, %d dBm, fonte %s", age, s.node_rssi, tmc::toString(f.src));
     if (s.ds18b20_present)
         snprintf(r[1].a, sizeof r[1].a, "CYD: %.2f C, corretta %.2f (%+.2f)", f.t_base_raw, f.t_base_corr, -f.offset);
     else snprintf(r[1].a, sizeof r[1].a, "CYD: sonda DS18B20 assente");
@@ -493,10 +558,74 @@ void buildSim(const Snapshot& s, Row* r) {
     }
 }
 
+LedEdit ledValues(const Snapshot& s) {
+    if (active(g_le.until)) return g_le;
+    LedEdit e;
+    e.led = s.cfg.led;
+    e.eco = s.cfg.eco_cpu;
+    e.wifi = s.cfg.wifi_tx_qdbm;
+    return e;
+}
+
+// Status LED on the back of the CYD (led.h) and power saving (CPU clock with the screen off, Wi-Fi power).
+void buildLed(const Snapshot& s, Row* r) {
+    const LedEdit e = ledValues(s);
+    if (g_led_half == 0) {
+        buttons(r[0], e.led.enabled ? "LED: ACCESO" : "LED: SPENTO", e.led.idle ? "A RIPOSO: RESPIRA" : "A RIPOSO: BUIO",
+                static_cast<uint8_t>((e.led.enabled ? 1 : 0) | (e.led.idle ? 2 : 0)));
+        r[1].kind = r[2].kind = r[3].kind = Kind::Adjust;
+        snprintf(r[1].a, sizeof r[1].a, "Luminosita LED");
+        snprintf(r[1].b, sizeof r[1].b, "%d / 255", e.led.bright);
+        snprintf(r[2].a, sizeof r[2].a, "Battito: uno ogni");
+        snprintf(r[2].b, sizeof r[2].b, "%.1f s", e.led.period_ms / 1000.0);
+        snprintf(r[3].a, sizeof r[3].a, "Durata del battito");
+        snprintf(r[3].b, sizeof r[3].b, "%.2f s", e.led.pulse_ms / 1000.0);
+    } else {
+        buttons(r[0], e.led.night_dim ? "AL BUIO: 1/4" : "AL BUIO: PIENO", e.eco ? "CPU LENTA: SI" : "CPU LENTA: NO",
+                static_cast<uint8_t>((e.led.night_dim ? 1 : 0) | (e.eco ? 2 : 0)));
+        r[1].kind = Kind::Adjust;
+        snprintf(r[1].a, sizeof r[1].a, "Potenza Wi-Fi");
+        snprintf(r[1].b, sizeof r[1].b, "%.1f dBm", e.wifi / 4.0);
+        r[2].kind = r[3].kind = Kind::Text;
+        const char* n = noteFor(kLed);
+        snprintf(r[2].a, sizeof r[2].a, "CPU lenta: 80 MHz a schermo spento");
+        snprintf(r[2].b, sizeof r[2].b, "%s", n ? n : "Wi-Fi piu basso: meno caldo, meno portata");
+        snprintf(r[3].a, sizeof r[3].a, "Adesso: chip %.0f C, CPU %u MHz, LED %s", static_cast<double>(s.chip_c), s.cpu_mhz,
+                 ledStateIt(led::stateName()));
+        snprintf(r[3].b, sizeof r[3].b, "AL BUIO: LED a 1/4 se la stanza e' buia");
+    }
+    buttons(r[4], "LED", "RISPARMIO", static_cast<uint8_t>(g_led_half == 0 ? 1 : 2));
+}
+
+// Room node line for SISTEMA: firmware, battery or mains, sensor errors, RTC.
+void nodeRows(const Snapshot& s, Row& r) {
+    r.kind = Kind::Text;
+    const radio_base::NodeInfo& nd = s.node;
+    if (!s.node_paired) {
+        snprintf(r.a, sizeof r.a, "Sensore stanza: NON accoppiato");
+        snprintf(r.b, sizeof r.b, "SENSORI > ACCOPPIA");
+        r.col = kAccent;
+        return;
+    }
+    if (!nd.valid) {
+        snprintf(r.a, sizeof r.a, "Sensore stanza: nessun dato");
+        snprintf(r.b, sizeof r.b, "fw, batteria ed errori dopo il primo invio");
+        return;
+    }
+    char bat[32];
+    if (nd.battery_mv == 0) snprintf(bat, sizeof bat, "alimentato da rete");
+    else if (nd.battery_pct >= 0) snprintf(bat, sizeof bat, "batteria %d%% (%.2f V)", nd.battery_pct, nd.battery_mv / 1000.0);
+    else snprintf(bat, sizeof bat, "batteria %.2f V", nd.battery_mv / 1000.0);
+    snprintf(r.a, sizeof r.a, "Sensore: fw %u.%u, %s%s", nd.fw_major, nd.fw_minor, bat, nd.low_battery ? " SCARICA" : "");
+    snprintf(r.b, sizeof r.b, "letture fallite %u di fila, %u in tutto  RTC %s", nd.err_streak, nd.err_total,
+             nd.has_rtc ? "si" : "no");
+    if (nd.low_battery || nd.sensor_error) r.col = kAccent;
+}
+
 void buildSystem(const Snapshot& s, Row* r) {
     char up[16];
     fmtUptime(up, sizeof up, s.st.uptime_ms);
-    r[0].kind = Kind::Text;
+    r[0].kind = r[1].kind = Kind::Text;
     snprintf(r[0].a, sizeof r[0].a, "fw %d.%d  acceso da %s  reset %s", TM_FW_MAJOR, TM_FW_MINOR, up, s.reset_reason);
     const char* n = noteFor(kSystem);
     if (n) {
@@ -505,17 +634,51 @@ void buildSystem(const Snapshot& s, Row* r) {
         snprintf(r[0].b, sizeof r[0].b, "SD %s  log persi %lu  memoria %lu kB", s.sd_ok ? "ok" : "NO",
                  static_cast<unsigned long>(logger::dropped()), static_cast<unsigned long>(ESP.getFreeHeap() / 1024u));
     }
-    buttons(r[1], "BOOST 60'", "STOP BOOST",
-            static_cast<uint8_t>((s.st.boost ? 1 : 0) | (s.st.arrival ? 2 : 0)));
-    buttons(r[2], "SPENTO (OFF)", "SALVA ADESSO", s.mode == tmc::Mode::Off ? 1 : 0);
-    buttons(r[3], confirmLabel(3, 0, "RIAVVIA"), confirmLabel(3, 1, "AZZERA APPR."),
-            static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
-    char ota[24];
+    snprintf(r[1].a, sizeof r[1].a, "Chip ESP32 %.0f C  CPU %u MHz  LED %s", static_cast<double>(s.chip_c), s.cpu_mhz,
+             ledStateIt(led::stateName()));
+    snprintf(r[1].b, sizeof r[1].b, "Wi-Fi %.1f dBm  CPU lenta a schermo spento: %s", s.cfg.wifi_tx_qdbm / 4.0,
+             s.cfg.eco_cpu ? "si" : "no");
+    if (s.chip_c >= 70.0f) r[1].col = kAccent;
+    nodeRows(s, r[2]);
+    // forced heating: one button, it reads FERMA while a forced hour (or ARRIVO) runs
+    char lft[24];
+    if (s.st.boost) snprintf(lft, sizeof lft, "FERMA (%lu')", static_cast<unsigned long>((s.st.boost_left_s + 59) / 60));
+    else if (s.st.arrival) snprintf(lft, sizeof lft, "FERMA ARRIVO");
+    else snprintf(lft, sizeof lft, "RISCALDA 1 ORA");
+    buttons(r[3], lft, confirmLabel(3, 1, "SPENTO (OFF)"),
+            static_cast<uint8_t>((s.st.boost || s.st.arrival ? 1 : 0) | (s.mode == tmc::Mode::Off ? 2 : 0) | confirmHot(3, 1)));
+    buttons(r[4], "SALVA ADESSO", confirmLabel(4, 1, "RIAVVIA"), confirmHot(4, 1));
+}
+
+// Firmware updates (base from the phone, room node from the SD card) and the resets.
+void buildMaint(const Snapshot& s, Row* r) {
+    r[0].kind = r[2].kind = Kind::Text;
+    if (s.node.valid)
+        snprintf(r[0].a, sizeof r[0].a, "fw base %d.%d, sensore %u.%u  giornata tipo %d/48", TM_FW_MAJOR, TM_FW_MINOR,
+                 s.node.fw_major, s.node.fw_minor, s.st.profile_slots);
+    else
+        snprintf(r[0].a, sizeof r[0].a, "fw base %d.%d, sensore ?  giornata tipo %d/48", TM_FW_MAJOR, TM_FW_MINOR,
+                 s.st.profile_slots);
     const uint32_t left = web::updateWindowLeftS();
-    if (left) snprintf(ota, sizeof ota, "AGGIORNA FW (%lu')", static_cast<unsigned long>((left + 59) / 60));
-    else snprintf(ota, sizeof ota, "AGGIORNA FW");
-    buttons(r[4], confirmLabel(4, 0, "AZZERA TUTTO"), ota,
-            static_cast<uint8_t>(confirmHot(4, 0) | (left ? 2 : 0)));
+    const char* n = noteFor(kMaint);
+    if (n) {   // feedback on top (orange), the versions below
+        snprintf(r[0].b, sizeof r[0].b, "%s", r[0].a);
+        snprintf(r[0].a, sizeof r[0].a, "%s", n);
+        r[0].col = kAccent;
+    } else if (left) {
+        snprintf(r[0].b, sizeof r[0].b, "Aggiornamento aperto ancora %lu min", static_cast<unsigned long>((left + 59) / 60));
+    } else {
+        snprintf(r[0].b, sizeof r[0].b, "BASE: file dal telefono, pagina 192.168.4.1");
+    }
+    char ota[24];
+    if (left) snprintf(ota, sizeof ota, "BASE: APERTO %lu'", static_cast<unsigned long>((left + 59) / 60));
+    else snprintf(ota, sizeof ota, "AGGIORNA BASE");
+    buttons(r[1], ota, confirmLabel(1, 1, "AGGIORNA SENSORE"), static_cast<uint8_t>((left ? 1 : 0) | confirmHot(1, 1)));
+    snprintf(r[2].a, sizeof r[2].a, "SENSORE: copia /fw/<nome>.bin sulla scheda SD");
+    snprintf(r[2].b, sizeof r[2].b, "(es. node_sht4x.bin); si aggiorna entro 1 minuto");
+    buttons(r[3], confirmLabel(3, 0, "AZZERA APPRESO"), confirmLabel(3, 1, "AZZERA GIORNATA TIPO"),
+            static_cast<uint8_t>(confirmHot(3, 0) | confirmHot(3, 1)));
+    buttons(r[4], confirmLabel(4, 0, "AZZERA TUTTO (FABBRICA)"), "", confirmHot(4, 0));
 }
 
 void build(const Snapshot& s, Row* r) {
@@ -526,9 +689,11 @@ void build(const Snapshot& s, Row* r) {
         case kSched: buildSched(s, r); break;
         case kSensors: buildSensors(s, r); break;
         case kScreen: buildScreen(s, r); break;
+        case kLed: buildLed(s, r); break;
         case kAdvanced: buildAdvanced(s, r); break;
         case kSim: buildSim(s, r); break;
         case kSystem: buildSystem(s, r); break;
+        case kMaint: buildMaint(s, r); break;
         default: break;
     }
 }
@@ -541,8 +706,30 @@ void postScreen(const ScreenEdit& e) {
     q.v[0] = static_cast<int16_t>(e.bmax);
     q.v[1] = static_cast<int16_t>(e.bmin);
     q.v[2] = static_cast<int16_t>(e.autob);
-    if (!shared::postRequest(q)) note("Coda piena: riprova");
+    postReq(q);
 }
+
+// LED: every field (all already in range). Power: only the field that changed (-1 = keep).
+bool postLed(const LedEdit& e) {
+    Request q;
+    q.type = ReqType::SetLed;
+    q.v[0] = e.led.enabled;
+    q.v[1] = e.led.bright;
+    q.v[2] = static_cast<int16_t>(e.led.period_ms);
+    q.v[3] = static_cast<int16_t>(e.led.pulse_ms);
+    q.v[4] = e.led.idle;
+    q.v[5] = e.led.night_dim;
+    return postReq(q);
+}
+bool postPower(int eco, int wifi_qdbm) {
+    Request q;
+    q.type = ReqType::SetPower;
+    q.v[0] = static_cast<int16_t>(eco);
+    q.v[1] = static_cast<int16_t>(wifi_qdbm);
+    return postReq(q);
+}
+
+int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 void act(int row, int code, bool repeat, const Snapshot& s) {
     const bool adj = code == kMinus || code == kPlus;
@@ -579,7 +766,7 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             }
             break;
         case kTemps: {
-            static const char* kNames[5] = {"sp_comfort", "sp_night", "sp_away", "arrival_force_min", "arrival_stop_c"};
+            static const char* const kNames[4] = {"sp_comfort", "sp_night", "sp_away", "arrival_force_min"};
             if (adj && row == 4) {
                 int k = profileOf(s);
                 k = k < 0 ? 1 : (k + (code > 0 ? 1 : 2)) % 3;
@@ -595,10 +782,11 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             if (row == 2 && adj) adjustParam(s, pidx("preheat_min"), code);
             if (row == 4) {
                 if (g_se.day == g_se.night) { note("Giorno e notte alla stessa ora?"); break; }
-                shared::postSchedule(simpleWeek(g_se.day, g_se.night));
-                g_se.uniform = true;
+                g_sched_sent = simpleWeek(g_se.day, g_se.night);
+                shared::postSchedule(g_sched_sent);   // mailbox: confirmed when the snapshot shows it
+                g_sched_waiting = true;
+                g_sched_wait.arm(millis(), 4000);
                 g_se.touched = false;
-                note("Orario salvato per tutti i giorni");
             }
             break;
         case kSensors:
@@ -607,7 +795,7 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
                 note(radio_base::sendCommand(tmp::kCmdIdentify) ? "Il sensore lampeggia entro 30 s"
                                                                  : "Nessun sensore accoppiato");
             if (row == 3 && code == kLeft && confirmTap(3, 0)) { radio_base::forgetAll(); note("Sensori dimenticati"); }
-            if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 2); note("Correzione CYD azzerata"); }
+            if (row == 3 && code == kRight && confirmTap(3, 1) && post(ReqType::ResetLearning, 2)) note("Correzione CYD azzerata");
             break;
         case kScreen: {
             ScreenEdit e = screenValues(s);
@@ -619,6 +807,29 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             e.until.arm(millis(), 2500);
             g_sc = e;
             postScreen(e);
+            break;
+        }
+        case kLed: {
+            LedEdit e = ledValues(s);
+            bool led = false, power = false;
+            int eco = -1, wifi = -1;
+            if (row == 4 && !adj) { g_led_half = code == kLeft ? 0 : 1; break; }
+            if (g_led_half == 0) {
+                if (row == 0 && code == kLeft) { e.led.enabled = e.led.enabled ? 0 : 1; led = true; }
+                if (row == 0 && code == kRight) { e.led.idle = e.led.idle ? 0 : 1; led = true; }
+                if (row == 1 && adj) { e.led.bright = static_cast<uint8_t>(clampi(e.led.bright + 10 * code, 5, 255)); led = true; }
+                if (row == 2 && adj) { e.led.period_ms = static_cast<uint16_t>(clampi(e.led.period_ms + 200 * code, 400, 10000)); led = true; }
+                if (row == 3 && adj) { e.led.pulse_ms = static_cast<uint16_t>(clampi(e.led.pulse_ms + 50 * code, 100, 10000)); led = true; }
+                if (e.led.pulse_ms > e.led.period_ms) e.led.pulse_ms = e.led.period_ms;   // same rule as the control task
+            } else {
+                if (row == 0 && code == kLeft) { e.led.night_dim = e.led.night_dim ? 0 : 1; led = true; }
+                if (row == 0 && code == kRight) { e.eco = e.eco ? 0 : 1; eco = e.eco; power = true; }
+                if (row == 1 && adj) { e.wifi = clampi(e.wifi + 4 * code, 8, 78); wifi = e.wifi; power = true; }
+            }
+            if (!led && !power) break;
+            e.until.arm(millis(), 2500);
+            g_le = e;
+            if ((led && !postLed(e)) || (power && !postPower(eco, wifi))) g_le.until.clear();
             break;
         }
         case kAdvanced:
@@ -643,17 +854,34 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             }
             break;
         case kSystem:
-            if (row == 1 && code == kLeft) post(ReqType::StartBoost, 60);
-            if (row == 1 && code == kRight) post(ReqType::StopBoost);
-            if (row == 2 && code == kLeft) post(ReqType::SetMode, static_cast<int32_t>(tmc::Mode::Off));
-            if (row == 2 && code == kRight) { post(ReqType::SaveNow); note("Salvato"); }
-            if (row == 3 && code == kLeft && confirmTap(3, 0)) post(ReqType::Reboot);
-            if (row == 3 && code == kRight && confirmTap(3, 1)) { post(ReqType::ResetLearning, 3); note("Apprendimento azzerato"); }
-            if (row == 4 && code == kLeft && confirmTap(4, 0)) post(ReqType::FactoryReset);
-            if (row == 4 && code == kRight) {
-                if (web::updateWindowLeftS()) { web::allowUpdate(0); note("Aggiornamento chiuso"); }
-                else { web::allowUpdate(10); note("Aggiornamento dal telefono: 10 min"); }
+            if (row == 3 && code == kLeft) {
+                if (s.st.boost || s.st.arrival) { if (post(ReqType::StopBoost)) note("Riscaldamento forzato fermato"); }
+                else if (post(ReqType::StartBoost, 60)) note("Valvola aperta per 1 ora (dopo la pausa)");
             }
+            if (row == 3 && code == kRight && s.mode != tmc::Mode::Off && confirmTap(3, 1) &&
+                post(ReqType::SetMode, static_cast<int32_t>(tmc::Mode::Off)))
+                note("Spento: AUTO su Home per riaccendere");
+            if (row == 4 && code == kLeft && post(ReqType::SaveNow)) note("Salvato");
+            if (row == 4 && code == kRight && confirmTap(4, 1)) post(ReqType::Reboot);
+            break;
+        case kMaint:
+            if (row == 1 && code == kLeft) {
+                if (web::updateWindowLeftS()) { web::allowUpdate(0); note("Aggiornamento chiuso"); }
+                else { web::allowUpdate(10); note("Base: carica il file dal telefono, 10 min"); }
+            }
+            if (row == 1 && code == kRight && confirmTap(1, 1)) {
+                if (!s.sd_ok) {
+                    note("Manca la scheda SD con il file");
+                } else if (radio_base::sendCommand(tmp::kCmdOta)) {
+                    web::allowUpdate(10);   // the node downloads /fw/<image>.bin from the base
+                    note("Sensore: si aggiorna al prossimo invio");
+                } else {
+                    note("Nessun sensore accoppiato");
+                }
+            }
+            if (row == 3 && code == kLeft && confirmTap(3, 0) && post(ReqType::ResetLearning, 3)) note("Appreso azzerato (calore, CYD)");
+            if (row == 3 && code == kRight && confirmTap(3, 1) && post(ReqType::ResetLearning, 4)) note("Giornata tipo azzerata");
+            if (row == 4 && code == kLeft && confirmTap(4, 0)) post(ReqType::FactoryReset);
             break;
         default: break;
     }
@@ -665,12 +893,27 @@ void button(int x, int y, int w, int h, const char* label, uint16_t bg) {
     L->setFont(&fonts::FreeSansBold9pt7b);
     L->setTextColor(kFg);
     L->setTextDatum(lgfx::middle_center);
+    const int cx = x + w / 2, cy = y + h / 2;
     if (!strcmp(label, "-") || !strcmp(label, "+")) {   // bars: font glyphs sit off-centre
-        const int cx = x + w / 2, cy = y + h / 2;
         L->fillRect(cx - 10, cy - 2, 20, 4, kFg);
         if (label[0] == '+') L->fillRect(cx - 2, cy - 10, 4, 20, kFg);
+    } else if (L->textWidth(label) <= w - 8) {
+        L->drawString(label, cx, cy + 1);
     } else {
-        L->drawString(label, x + w / 2, y + h / 2 + 1);
+        // long label: regular font, on two lines (split at the space nearest the middle) if still too wide
+        L->setFont(&fonts::FreeSans9pt7b);
+        const char* split = nullptr;
+        const int len = static_cast<int>(strlen(label));
+        for (const char* p = strchr(label, ' '); p; p = strchr(p + 1, ' '))
+            if (!split || std::abs((p - label) - len / 2) < std::abs((split - label) - len / 2)) split = p;
+        if (L->textWidth(label) <= w - 8 || !split || h < 34) {
+            L->drawString(label, cx, cy + 1);
+        } else {
+            char l1[40];
+            snprintf(l1, sizeof l1, "%.*s", static_cast<int>(split - label), label);
+            L->drawString(l1, cx, cy - 7);
+            L->drawString(split + 1, cx, cy + 9);
+        }
     }
     L->setTextDatum(lgfx::top_left);
 }
@@ -680,10 +923,13 @@ void drawHeader(const Snapshot&) {
     button(0, 0, 44, 32, "<", kBtn);
     button(230, 0, 44, 32, ">", kBtn);
     button(276, 0, 44, 32, "X", kAlarm);
+    // title + page number between < and > (182 px); long titles drop the number
     char t[32];
     snprintf(t, sizeof t, "%s  %d/%d", kTitles[g_page], g_page + 1, kPages);
     L->setFont(&fonts::FreeSansBold9pt7b);
-    L->setTextColor(kFg, kHead);
+    if (L->textWidth(t) > 180) snprintf(t, sizeof t, "%s", kTitles[g_page]);
+    if (L->textWidth(t) > 180) L->setFont(&fonts::FreeSans9pt7b);
+    L->setTextColor(kFg);
     L->setTextDatum(lgfx::middle_center);
     L->drawString(t, 137, 17);
     L->setTextDatum(lgfx::top_left);
@@ -784,6 +1030,13 @@ void press(int16_t x, int16_t y, bool repeat, const Snapshot& s) {
     if (!g_open) return;
     if (y < 34) {
         if (repeat) return;
+        const bool nav = x < 46 || x >= 228;
+        if (nav && g_page == kSched && g_se.touched && !active(g_leave_until)) {
+            g_leave_until.arm(millis(), 3000);
+            note("NON salvato: APPLICA, o tocca ancora per uscire");
+            draw(s, false);
+            return;
+        }
         if (x < 46) g_page = static_cast<Page>((g_page + kPages - 1) % kPages);
         else if (x >= 228 && x < 275) g_page = static_cast<Page>((g_page + 1) % kPages);
         else if (x >= 275) { close(); return; }

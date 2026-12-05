@@ -3,6 +3,8 @@
 #include <cmath>
 #include <time.h>
 #include "base_config.h"
+#include "fw_update.h"
+#include "led.h"
 #include "light.h"
 #include "logger.h"
 #include "param_table.h"
@@ -14,7 +16,7 @@
 
 namespace {
 
-char g_line[128];
+char g_line[640];   // 'P' lines of tools/bench/push_sd.py: 256 bytes as hex + header
 size_t g_len = 0;
 bool g_overflow = false;
 
@@ -58,12 +60,17 @@ void help() {
         "  limp auto|<0..30 %>   (no valid temperature: manual heat level, 0 = valve closed)\n"
         "  time YYYY-MM-DD HH:MM[:SS]            (local time, Europe/Rome)\n"
         "  sched | sched default | sched <all|wk|we|mon..sun> HH:MM=C|N [HH:MM=C|N ...]\n"
-        "  pair | forget-nodes | node identify|reboot|forget   (room node, after its next report)\n"
-        "  ota [off]   (allow a firmware upload from the web page for 10 min)\n"
+        "  pair | forget-nodes | node identify|reboot|forget|ota|info   (room node, after its next report)\n"
+        "  ota [off]   (allow firmware/file uploads from the web page for 10 min)\n"
+        "  update [/fw/base_cyd.bin]   (flash the base from a file on the SD card, then restart)\n"
+        "  window resume   (end an open-window heating pause now)\n"
+        "  led on|off | led <bright 1-255> [period ms] [pulse ms] [idle 0/1] [night-dim 0/1] | led test <r> <g> <b> [s]\n"
+        "  power eco 0|1 | power tx <dBm 2-19.5>   (CPU 80 MHz with the screen off; Wi-Fi power)\n"
         "  touch on|off | cal <xmin> <xmax> <ymin> <ymax> <swap> <invx> <invy>\n"
         "  screen <timeout_s> [max 10-255] [min 1-255] [auto 0/1]\n"
-        "  reset-learning duty|offset|all | save | reboot | factory YES\n"
-        "  ls [dir] | cat <file> [offset]   (SD card, read-only; cat prints hex lines for tools/bench/pull_sd.py)");
+        "  reset-learning duty|offset|profile|all | save | reboot | factory YES\n"
+        "  ls [dir] | cat <file> [offset]   (SD card; cat prints hex lines for tools/bench/pull_sd.py)\n"
+        "  put <path> <size>   (write a file to the SD card: use tools/bench/push_sd.py)");
 }
 
 void printSchedule(const tmc::WeekSchedule& w) {
@@ -117,13 +124,25 @@ void status() {
     for (int b = 0; b < 7; ++b)
         if (st.alarms & (1u << b)) Serial.printf(" %s", kAlarmNames[b]);
     Serial.println();
-    static const char* hum[] = {"unknown", "ok", "too dry", "too humid"};
-    Serial.printf("air    %s, dew point %.1f\n", hum[static_cast<int>(st.humidity) & 3], st.dew_point_c);
+    static const char* hum[] = {"unknown", "ok", "too dry", "too humid", "STEAM (cooking/shower)"};
+    const int hi = static_cast<int>(st.humidity);
+    Serial.printf("air    %s, dew point %.1f\n", hi >= 0 && hi <= 4 ? hum[hi] : "?", st.dew_point_c);
+    Serial.printf("learn  day profile %d/48 half hours%s%s%s\n", st.profile_slots, st.held ? "  HELD reading" : "",
+                  st.limp_profile ? "  LIMP from profile" : "", st.window_open ? "  WINDOW pause" : "");
+    if (st.window_open) Serial.printf("window open-window pause, %lu s left ('window resume' ends it)\n", static_cast<unsigned long>(st.window_left_s));
     if (s.node_paired)
         Serial.printf("node   paired, last frame %ld s ago, RSSI %d dBm\n",
                       s.node_age_s == UINT32_MAX ? -1L : static_cast<long>(s.node_age_s), s.node_rssi);
     else
         Serial.println("node   NOT paired ('pair' then power the node, or hold its BOOT 3 s)");
+    if (s.node.valid) {
+        const radio_base::NodeInfo& n = s.node;
+        Serial.printf("node   fw %u.%u boot %lu up %u min, sensor %s (errors: %u in a row, %u total), rtc %s, battery ",
+                      n.fw_major, n.fw_minor, static_cast<unsigned long>(n.boot), n.uptime_min,
+                      n.sensor_error ? "ERROR" : "ok", n.err_streak, n.err_total, n.has_rtc ? "yes" : "no");
+        if (n.battery_mv) Serial.printf("%u mV %d %%%s\n", n.battery_mv, n.battery_pct, n.low_battery ? " LOW" : "");
+        else Serial.println("none (USB)");
+    }
     Serial.printf("light  %d %% (raw %u, live %u, range %u bright .. %u dark)  screen %u s, bright %u..%u %s\n",
                   s.light_pct, s.light_raw, light::rawLive(), light::rangeBright(), light::rangeDark(),
                   s.cfg.screen_timeout_s, s.cfg.brightness_min, s.cfg.brightness, s.cfg.auto_brightness ? "auto" : "fixed");
@@ -131,6 +150,10 @@ void status() {
                   s.ds18b20_present ? "ok" : "MISSING", s.sd_ok ? "ok" : "no", s.pairing_open ? "OPEN" : "closed",
                   static_cast<unsigned long>(s.req_dropped), static_cast<unsigned long>(logger::dropped()),
                   static_cast<unsigned long>(ESP.getFreeHeap()), s.reset_reason);
+    Serial.printf("power  chip %.1f C, CPU %u MHz (eco %s), Wi-Fi %.1f dBm, LED %s (%s, bright %u)%s\n",
+                  static_cast<double>(s.chip_c), s.cpu_mhz, s.cfg.eco_cpu ? "on" : "off", s.cfg.wifi_tx_qdbm / 4.0,
+                  led::stateName(), s.cfg.led.enabled ? "on" : "off", s.cfg.led.bright,
+                  fw_update::pendingVerify() ? "  FIRMWARE ON TRIAL (confirmed after 2 min)" : "");
     const SimView& v = s.sim;
     if (v.active)
         Serial.printf("SIM    %.1f h, ambient %s, air %.2f sensor %.2f mass %.2f return %.1f out %.1f C, %.0f W, "
@@ -256,6 +279,27 @@ void execute(char* line) {
         logger::dump(a1, static_cast<uint32_t>(from));
         return;
     }
+    if (!strcmp(cmd, "P")) {   // put chunk (machine protocol, no help text)
+        args();
+        const char* a3 = strtok_r(nullptr, " ", &save);
+        long off = 0;
+        if (!parseLong(a1, &off) || !a2 || !a3) { Serial.println("ERR P <offset> <hex> <crc32>"); return; }
+        logger::putChunk(static_cast<uint32_t>(off), a2, static_cast<uint32_t>(strtoul(a3, nullptr, 16)));
+        return;
+    }
+    if (!strcmp(cmd, "put")) {
+        args();
+        long size = 0;
+        if (!a1 || !parseLong(a2, &size) || size <= 0) { Serial.println("ERR put <path> <size>  (use tools/bench/push_sd.py)"); return; }
+        logger::putBegin(a1, static_cast<uint32_t>(size));
+        return;
+    }
+    if (!strcmp(cmd, "putend")) {
+        args();
+        if (!a1) { Serial.println("ERR putend <crc32>"); return; }
+        logger::putEnd(static_cast<uint32_t>(strtoul(a1, nullptr, 16)));
+        return;
+    }
     if (!strcmp(cmd, "sim")) {
         args();
         const char* a3 = strtok_r(nullptr, " ", &save);
@@ -346,7 +390,12 @@ void execute(char* line) {
         if (a1 && !strcmp(a1, "identify")) c = tmp::kCmdIdentify;
         else if (a1 && !strcmp(a1, "reboot")) c = tmp::kCmdReboot;
         else if (a1 && !strcmp(a1, "forget")) c = tmp::kCmdForget;
-        if (!c) { Serial.println("ERR usage: node identify|reboot|forget"); return; }
+        else if (a1 && !strcmp(a1, "ota")) {
+            c = tmp::kCmdOta;
+            web::allowUpdate(10);   // the node downloads /fw/<image>.bin from us
+            Serial.println("NOTE the node fetches /fw/<image>.bin from the SD card (e.g. /fw/heltec8_sht31.bin)");
+        } else if (a1 && !strcmp(a1, "info")) { status(); return; }
+        if (!c) { Serial.println("ERR usage: node identify|reboot|forget|ota|info"); return; }
         Serial.println(radio_base::sendCommand(c) ? "OK sent after the node's next report (<= 30 s)" : "ERR no room node paired");
         return;
     }
@@ -355,6 +404,59 @@ void execute(char* line) {
         const bool off = a1 && !strcmp(a1, "off");
         web::allowUpdate(off ? 0 : 10);
         Serial.println(off ? "OK firmware upload disabled" : "OK firmware upload allowed for 10 min (web page)");
+        return;
+    }
+    if (!strcmp(cmd, "update")) {
+        args();
+        char msg[80];
+        const bool ok = fw_update::startFromSd(a1 ? a1 : "/fw/base_cyd.bin", msg, sizeof msg);
+        Serial.printf("%s %s\n", ok ? "OK" : "ERR", msg);
+        return;
+    }
+    if (!strcmp(cmd, "window")) {
+        args();
+        if (!a1 || strcmp(a1, "resume") != 0) { Serial.println("ERR usage: window resume"); return; }
+        post(ReqType::ResumeWindow);
+        Serial.println("OK");
+        return;
+    }
+    if (!strcmp(cmd, "led")) {
+        Request r;
+        r.type = ReqType::SetLed;
+        for (auto& x : r.v) x = -1;
+        const char* t[5] = {};
+        for (auto& x : t) x = strtok_r(nullptr, " ", &save);
+        long v[5] = {-1, -1, -1, -1, -1};
+        if (t[0] && !strcmp(t[0], "test")) {
+            long rgb[4] = {0, 0, 0, 5};
+            for (int k = 0; k < 4; ++k)
+                if (t[k + 1] && (!parseLong(t[k + 1], &rgb[k]) || rgb[k] < 0 || rgb[k] > 255)) { Serial.println("ERR led test <r> <g> <b> [s]"); return; }
+            led::test(static_cast<uint8_t>(rgb[0]), static_cast<uint8_t>(rgb[1]), static_cast<uint8_t>(rgb[2]), static_cast<uint32_t>(rgb[3]) * 1000u);
+            Serial.println("OK");
+            return;
+        }
+        if (t[0] && (!strcmp(t[0], "on") || !strcmp(t[0], "off"))) {
+            r.v[0] = !strcmp(t[0], "on") ? 1 : 0;
+        } else {
+            for (int k = 0; k < 5; ++k)
+                if (t[k] && !parseLong(t[k], &v[k])) { Serial.println("ERR usage: led on|off | led <bright> [period] [pulse] [idle] [dim]"); return; }
+            if (v[0] < 1 || v[0] > 255) { Serial.println("ERR bright 1..255"); return; }
+            r.v[0] = 1;
+            for (int k = 0; k < 5; ++k) r.v[k + 1] = static_cast<int16_t>(v[k]);
+        }
+        Serial.println(shared::postRequest(r) ? "OK" : "ERR request queue full");
+        return;
+    }
+    if (!strcmp(cmd, "power")) {
+        args();
+        Request r;
+        r.type = ReqType::SetPower;
+        for (auto& x : r.v) x = -1;
+        double d = 0;
+        if (a1 && !strcmp(a1, "eco") && a2 && (!strcmp(a2, "0") || !strcmp(a2, "1"))) r.v[0] = a2[0] == '1' ? 1 : 0;
+        else if (a1 && !strcmp(a1, "tx") && parseDouble(a2, &d) && d >= 2.0 && d <= 19.5) r.v[1] = static_cast<int16_t>(d * 4.0 + 0.5);
+        else { Serial.println("ERR usage: power eco 0|1 | power tx <dBm 2-19.5>"); return; }
+        Serial.println(shared::postRequest(r) ? "OK" : "ERR request queue full");
         return;
     }
     if (!strcmp(cmd, "touch")) {
@@ -403,8 +505,9 @@ void execute(char* line) {
         int32_t bits = 0;
         if (a1 && !strcmp(a1, "duty")) bits = 1;
         else if (a1 && !strcmp(a1, "offset")) bits = 2;
-        else if (a1 && !strcmp(a1, "all")) bits = 3;
-        if (!bits) { Serial.println("ERR usage: reset-learning duty|offset|all"); return; }
+        else if (a1 && !strcmp(a1, "profile")) bits = 4;
+        else if (a1 && !strcmp(a1, "all")) bits = 7;
+        if (!bits) { Serial.println("ERR usage: reset-learning duty|offset|profile|all"); return; }
         post(ReqType::ResetLearning, bits);
         Serial.println("OK");
         return;

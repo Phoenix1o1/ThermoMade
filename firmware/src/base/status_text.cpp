@@ -93,19 +93,19 @@ void infoLine(const Snapshot& s, TextLine* o) {
         return put(o, Tone::Sim, "SIMULAZIONE  fuori %.1f C%s", static_cast<double>(s.sim.out_c),
                    s.sim.ambient == SimAmbient::Synthetic || s.sim.fallback ? " (sintetico)" : "");
     if (st.limp)
-        return put(o, Tone::Alarm, "%s", st.limp_profile ? "Nessun sensore: segue la giornata tipo" : "Nessun sensore valido: livello manuale");
-    if (st.window_open) return put(o, Tone::Action, "Tocca qui per riprendere il riscaldamento");
+        return put(o, Tone::Alarm, "%s", st.limp_profile ? "Nessun sensore: uso la giornata tipo" : "Nessun sensore: scegli tu il calore");
+    if (st.window_open) return put(o, Tone::Action, "Chiusa? Tocca qui per riscaldare");
     if (st.held) return put(o, Tone::Alarm, "Sensore muto: uso l'ultimo valore");
-    if (s.node.valid && s.node.sensor_error) return put(o, Tone::Alarm, "Sensore stanza guasto: provo a riavviarlo");
+    if (s.node.valid && s.node.sensor_error) return put(o, Tone::Alarm, "Sensore guasto: provo a riavviarlo");
     if (a & tmc::kAlarmRoomLost) return put(o, Tone::Alarm, "Sensore stanza non risponde");
     if (a & tmc::kAlarmDisagree) return put(o, Tone::Alarm, "Sensori in disaccordo");
-    if (a & tmc::kAlarmTimeUnknown) return put(o, Tone::Alarm, "Ora non impostata: toccare l'orologio");
+    if (a & tmc::kAlarmTimeUnknown) return put(o, Tone::Alarm, "Ora non impostata: tieni premuto l'ora");
     if (a & tmc::kAlarmContOn) return put(o, Tone::Alarm, "Valvola aperta da molto tempo");
     if (a & tmc::kAlarmBudget) return put(o, Tone::Alarm, "Superato il limite giornaliero");
     if (s.node.valid && s.node.low_battery)
-        return put(o, Tone::Advice, "Batteria sensore scarica (%d%%): ricaricare", s.node.battery_pct < 0 ? 0 : s.node.battery_pct);
+        return put(o, Tone::Advice, "Ricarica il sensore: batteria %d%%", s.node.battery_pct < 0 ? 0 : s.node.battery_pct);
     switch (st.humidity) {
-        case tmc::HumidityAdvice::Steam: return put(o, Tone::Advice, "Vapore (cucina/doccia): arieggiare 5 min");
+        case tmc::HumidityAdvice::Steam: return put(o, Tone::Advice, "Vapore: arieggiare 5 minuti");
         case tmc::HumidityAdvice::TooHumid: return put(o, Tone::Advice, "Aria umida: arieggiare 5-10 min");
         case tmc::HumidityAdvice::TooDry: return put(o, Tone::Advice, "Aria secca: umidificare");
         default: break;

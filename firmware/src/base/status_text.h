@@ -2,7 +2,8 @@
 // web page (/api/status "status_txt" / "info_txt"), so both always say the same thing.
 //   status line : what the heating is doing now ("Riscaldamento: chiude tra 2:10")
 //   info line   : the most important alarm, else advice (humidity, steam, battery), else empty
-// Max ~44 characters: the touch screen draws them in one line of 320 px.
+// Max ~36 characters (308 px in FreeSans9pt): the touch screen draws them in one line of 320 px.
+// tools/ui_preview warns about any line that does not fit.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +16,7 @@ enum class Tone : uint8_t {
     Alarm,    // red background: something needs attention
     Advice,   // normal background, advice text (humidity, battery)
     Sim,      // bench simulation banner
-    Action,   // tappable: "tocca qui per ..." (open-window pause)
+    Action,   // tappable: "Chiusa? Tocca qui per riscaldare" (open-window pause -> ResumeWindow)
 };
 
 struct TextLine {

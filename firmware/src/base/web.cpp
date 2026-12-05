@@ -1,14 +1,20 @@
 #include "web.h"
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
+#include <SD.h>
 #include <Update.h>
 #include <atomic>
 #include <cmath>
 #include "base_config.h"
+#include "fw_update.h"
 #include "history.h"
+#include "led.h"
+#include "logger.h"
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
+#include "status_text.h"
+#include "tm_protocol.h"
 #include "tm_util.h"
 #include "web_page.h"
 
@@ -18,6 +24,11 @@ bool g_ota_ok = false;
 bool g_ota_denied = false;
 std::atomic<uint32_t> g_ota_until_ms{0};
 std::atomic<bool> g_ota_window{false};
+// file upload to the SD card (/api/upload): one at a time, only inside the update window
+File g_up_file;
+bool g_up_ok = false;
+bool g_up_denied = false;
+char g_up_msg[96] = "";
 
 // request argument from the form body or the query string; nullptr if absent
 const char* arg(AsyncWebServerRequest* rq, const char* name) {
@@ -58,8 +69,22 @@ void jnum(AsyncResponseStream* o, const char* key, double v, int dec, bool valid
     else o->printf("\"%s\":null,", key);
 }
 
+// JSON string value: the texts are ours (no quotes / backslashes), but be safe anyway
+void jstr(AsyncResponseStream* o, const char* key, const char* v) {
+    o->printf("\"%s\":\"", key);
+    for (const char* c = v; *c; ++c) {
+        if (*c == '"' || *c == '\\') o->print('\\');
+        if (static_cast<unsigned char>(*c) >= 0x20) o->print(*c);
+    }
+    o->print("\",");
+}
+
 void handleStatus(AsyncWebServerRequest* rq) {
     const Snapshot s = shared::read();
+    if (s.seq == 0) {   // starting, or the snapshot lock timed out: no made-up values
+        rq->send(503, "application/json", "{\"ok\":false,\"msg\":\"starting\"}");
+        return;
+    }
     const tmc::Status& st = s.st;
     const tmc::FusionOut& f = st.fusion;
     AsyncResponseStream* o = rq->beginResponseStream("application/json");
@@ -108,6 +133,37 @@ void handleStatus(AsyncWebServerRequest* rq) {
     }
     o->printf("\"pairing\":%s,", s.pairing_open ? "true" : "false");
     o->printf("\"ota_left_s\":%lu,", static_cast<unsigned long>(web::updateWindowLeftS()));
+    {   // the same two Italian lines as the touch screen (status_text.h)
+        TextLine line;
+        statusLine(s, &line);
+        jstr(o, "status_txt", line.txt);
+        jstr(o, "status_tone", toneName(line.tone));
+        infoLine(s, &line);
+        jstr(o, "info_txt", line.txt);
+        jstr(o, "info_tone", toneName(line.tone));
+    }
+    o->printf("\"held\":%s,\"window\":%s,\"window_left_s\":%lu,\"limp_profile\":%s,\"profile_slots\":%d,",
+              st.held ? "true" : "false", st.window_open ? "true" : "false", static_cast<unsigned long>(st.window_left_s),
+              st.limp_profile ? "true" : "false", st.profile_slots);
+    if (s.node.valid) {
+        const radio_base::NodeInfo& n = s.node;
+        o->printf("\"node_info\":{\"fw\":\"%u.%u\",", n.fw_major, n.fw_minor);
+        if (n.battery_mv) o->printf("\"bat_mv\":%u,", n.battery_mv);
+        else o->print("\"bat_mv\":null,");
+        if (n.battery_pct >= 0) o->printf("\"bat_pct\":%d,", n.battery_pct);
+        else o->print("\"bat_pct\":null,");
+        o->printf("\"low_bat\":%s,\"sensor_err\":%s,\"err_streak\":%u,\"err_total\":%u,\"rtc\":%s,\"boot\":%lu,\"uptime_min\":%u},",
+                  n.low_battery ? "true" : "false", n.sensor_error ? "true" : "false", n.err_streak, n.err_total,
+                  n.has_rtc ? "true" : "false", static_cast<unsigned long>(n.boot), n.uptime_min);
+    } else {
+        o->print("\"node_info\":null,");
+    }
+    const LedCfg& l = s.cfg.led;
+    o->printf("\"led\":{\"en\":%u,\"br\":%u,\"per\":%u,\"pul\":%u,\"idle\":%u,\"dim\":%u,\"state\":\"%s\"},",
+              l.enabled, l.bright, l.period_ms, l.pulse_ms, l.idle, l.night_dim, led::stateName());
+    o->printf("\"chip_c\":%.1f,\"cpu_mhz\":%u,\"eco_cpu\":%u,\"tx_dbm\":%.2f,\"fw_sd_busy\":%s,\"fw_trial\":%s,",
+              static_cast<double>(s.chip_c), s.cpu_mhz, s.cfg.eco_cpu, s.cfg.wifi_tx_qdbm / 4.0,
+              fw_update::busy() ? "true" : "false", fw_update::pendingVerify() ? "true" : "false");
     if (s.sim.active)   // bench simulation (sim.h): the temperatures above are the model's
         o->printf("\"sim\":{\"ambient\":%u,\"out\":%.1f,\"air\":%.2f,\"ret\":%.1f,\"power_w\":%.0f,\"open_s\":%lu,\"kwh\":%.2f,\"h\":%.2f},",
                   s.sim.fallback ? 2u : static_cast<unsigned>(s.sim.ambient), static_cast<double>(s.sim.out_c),
@@ -189,6 +245,39 @@ void handleCmd(AsyncWebServerRequest* rq) {
     else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2)   // the three recovery_* parameters together
         ok = post(ReqType::SetProfile, static_cast<int32_t>(v));
     else if (!strcmp(c, "save")) ok = post(ReqType::SaveNow);
+    else if (!strcmp(c, "window_resume")) ok = post(ReqType::ResumeWindow);
+    else if (!strcmp(c, "reset_learning") && hv && v >= 1 && v <= 7) ok = post(ReqType::ResetLearning, static_cast<int32_t>(v));
+    else if (!strcmp(c, "led") || !strcmp(c, "power")) {   // each field optional (-1 = unchanged)
+        Request r;
+        double x = 0;
+        auto opt = [&](const char* name, double lo, double hi, double scale) -> int16_t {
+            return num(arg(rq, name), &x) && x >= lo && x <= hi ? static_cast<int16_t>(x * scale + 0.5) : -1;
+        };
+        if (!strcmp(c, "led")) {
+            r.type = ReqType::SetLed;
+            r.v[0] = opt("en", 0, 1, 1);
+            r.v[1] = opt("br", 1, 255, 1);
+            r.v[2] = opt("per", 400, 10000, 1);
+            r.v[3] = opt("pul", 100, 10000, 1);
+            r.v[4] = opt("idle", 0, 1, 1);
+            r.v[5] = opt("dim", 0, 1, 1);
+        } else {
+            r.type = ReqType::SetPower;
+            r.v[0] = opt("eco", 0, 1, 1);
+            r.v[1] = opt("tx", 2, 19.5, 4);   // dBm -> quarter dBm
+        }
+        ok = shared::postRequest(r, 0);
+    } else if (!strcmp(c, "node_ota") || !strcmp(c, "fw_sd")) {
+        if (web::updateWindowLeftS() == 0) return reply(rq, false, "enable updates on the thermostat first (SISTEMA -> AGGIORNA FW)");
+        if (!strcmp(c, "node_ota")) {
+            ok = radio_base::sendCommand(tmp::kCmdOta);
+            return reply(rq, ok, ok ? "sent: the sensor updates after its next report (1-2 min)" : "no room sensor paired");
+        }
+        char msg[80];
+        const char* path = arg(rq, "path");
+        ok = fw_update::startFromSd(path ? path : "/fw/base_cyd.bin", msg, sizeof msg);
+        return reply(rq, ok, msg);
+    }
     else if (!strcmp(c, "pair")) { radio_base::openPairing(); ok = true; }   // 60 s window, like the touch screen
     else if (!strcmp(c, "time") && hv && v > 0 && v < 4294967295.0 && tmu::plausibleUnix(static_cast<uint32_t>(v)))
         ok = post(ReqType::SetTime, 0, 0.0, static_cast<uint32_t>(v));
@@ -217,12 +306,119 @@ void handleCmd(AsyncWebServerRequest* rq) {
     }
     reply(rq, ok, ok ? "queued" : "bad command or value");
 }
+// Only plain names under the three folders the page works with.
+bool safeSdPath(const char* p) {
+    if (!p || (strncmp(p, "/log", 4) && strncmp(p, "/fw", 3) && strncmp(p, "/www", 4))) return false;
+    if (strstr(p, "..") || strlen(p) > 64) return false;
+    for (const char* c = p; *c; ++c)
+        if (!(isalnum(static_cast<unsigned char>(*c)) || *c == '/' || *c == '_' || *c == '-' || *c == '.')) return false;
+    return true;
+}
+
+// GET /api/files?dir=/log : {"dir":"/log","files":[{"name":..,"size":..,"dir":..},..]}
+void handleFiles(AsyncWebServerRequest* rq) {
+    const char* dir = arg(rq, "dir");
+    if (!dir) dir = "/log";
+    if (!safeSdPath(dir)) return reply(rq, false, "bad dir");
+    if (!logger::sdOk()) return reply(rq, false, "no SD card");
+    File d = SD.open(dir);
+    AsyncResponseStream* o = rq->beginResponseStream("application/json");
+    o->addHeader("Cache-Control", "no-store");
+    o->printf("{\"dir\":\"%s\",\"files\":[", dir);
+    int n = 0;
+    if (d && d.isDirectory()) {
+        for (File f = d.openNextFile(); f && n < 400; f = d.openNextFile()) {
+            const char* name = f.name();
+            const char* slash = strrchr(name, '/');
+            o->printf("%s{\"name\":\"%s\",\"size\":%lu,\"dir\":%s}", n ? "," : "", slash ? slash + 1 : name,
+                      static_cast<unsigned long>(f.size()), f.isDirectory() ? "true" : "false");
+            ++n;
+            f.close();
+        }
+    }
+    if (d) d.close();
+    o->print("]}");
+    rq->send(o);
+}
+
+// GET /api/file?path=/log/2026-12-05.csv : download
+void handleFile(AsyncWebServerRequest* rq) {
+    const char* path = arg(rq, "path");
+    if (!safeSdPath(path)) return reply(rq, false, "bad path");
+    if (!logger::sdOk() || !SD.exists(path)) {
+        rq->send(404, "text/plain", "not found");
+        return;
+    }
+    const bool csv = strstr(path, ".csv") != nullptr;
+    rq->send(SD, path, csv ? "text/csv" : "application/octet-stream", true);
+}
+
+// POST /api/upload?dir=fw|www, multipart field "file": saved as /<dir>/<filename>.
+void uploadDone(AsyncWebServerRequest* rq) {
+    if (g_up_denied) rq->send(403, "application/json", "{\"ok\":false,\"msg\":\"enable updates on the thermostat first (SISTEMA -> AGGIORNA FW)\"}");
+    else reply(rq, g_up_ok, g_up_msg[0] ? g_up_msg : (g_up_ok ? "saved" : "upload failed"));
+    g_up_denied = false;
+    g_up_ok = false;
+    g_up_msg[0] = 0;
+}
+
+void uploadChunk(AsyncWebServerRequest* rq, String filename, size_t index, uint8_t* data, size_t len, bool final) {
+    if (index == 0) {
+        if (g_up_file) g_up_file.close();
+        g_up_msg[0] = 0;
+        g_up_denied = web::updateWindowLeftS() == 0;
+        g_up_ok = false;
+        if (g_up_denied) return;
+        const char* dir = arg(rq, "dir");
+        const char* folder = (dir && !strcmp(dir, "www")) ? "/www" : "/fw";
+        char path[72];
+        snprintf(path, sizeof path, "%s/%s", folder, filename.c_str());
+        if (!safeSdPath(path) || filename.length() == 0 || filename.length() > 40) {
+            snprintf(g_up_msg, sizeof g_up_msg, "bad file name (letters, digits, _ - . only)");
+            return;
+        }
+        if (!logger::sdOk()) {
+            snprintf(g_up_msg, sizeof g_up_msg, "no SD card");
+            return;
+        }
+        SD.mkdir(folder);
+        SD.remove(path);
+        g_up_file = SD.open(path, FILE_WRITE);
+        g_up_ok = static_cast<bool>(g_up_file);
+        snprintf(g_up_msg, sizeof g_up_msg, "%s %s", g_up_ok ? "saving" : "cannot create", path);
+        Serial.printf("[web] upload to %s\n", path);
+    }
+    if (g_up_ok && len && g_up_file.write(data, len) != len) {
+        g_up_ok = false;
+        snprintf(g_up_msg, sizeof g_up_msg, "SD write failed (card full?)");
+    }
+    if (final && g_up_file) {
+        const size_t total = g_up_file.size();
+        char name[48];
+        snprintf(name, sizeof name, "%s", g_up_file.path());
+        g_up_file.close();
+        if (g_up_ok) snprintf(g_up_msg, sizeof g_up_msg, "saved %s (%lu bytes)", name, static_cast<unsigned long>(total));
+        Serial.printf("[web] upload %s\n", g_up_msg);
+    }
+}
+
 }  // namespace
 
 namespace web {
 
 void begin() {
-    g_srv.on("/", HTTP_GET, [](AsyncWebServerRequest* rq) { rq->send(200, "text/html; charset=utf-8", kWebPage); });
+    // A page on the SD card (/www/index.html) replaces the built-in one, so the page can be
+    // updated without a firmware update; /?builtin=1 always gives the built-in page.
+    g_srv.on("/", HTTP_GET, [](AsyncWebServerRequest* rq) {
+        if (!rq->hasParam("builtin") && logger::sdOk() && SD.exists("/www/index.html")) {
+            rq->send(SD, "/www/index.html", "text/html; charset=utf-8");
+            return;
+        }
+        rq->send(200, "text/html; charset=utf-8", kWebPage);
+    });
+    g_srv.on("/api/files", HTTP_GET, handleFiles);
+    g_srv.on("/api/file", HTTP_GET, handleFile);
+    g_srv.on("/api/upload", HTTP_POST, uploadDone, uploadChunk);
     g_srv.on("/api/status", HTTP_GET, handleStatus);
     g_srv.on("/api/params", HTTP_GET, handleParams);
     g_srv.on("/api/history", HTTP_GET, handleHistory);
@@ -244,7 +440,7 @@ void begin() {
         [](AsyncWebServerRequest*, String, size_t index, uint8_t* data, size_t len, bool final) {
             if (index == 0) {
                 Update.abort();   // drop a previous broken upload
-                g_ota_denied = web::updateWindowLeftS() == 0;
+                g_ota_denied = web::updateWindowLeftS() == 0 || fw_update::busy();
                 if (g_ota_denied) Serial.println("[ota] upload REFUSED: not enabled on the device (SISTEMA -> AGGIORNA FW)");
                 g_ota_ok = !g_ota_denied && len > 0 && data[0] == 0xE9 && Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH);
                 Serial.printf("[ota] upload started: %s\n", g_ota_ok ? "ok" : "REJECTED (not an ESP32 image?)");
@@ -254,7 +450,17 @@ void begin() {
             if (final && !g_ota_denied) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
             if (final && g_ota_ok) web::allowUpdate(0);   // one image per window
         });
-    g_srv.onNotFound([](AsyncWebServerRequest* rq) { rq->send(404, "text/plain", "not found"); });
+    // /fw/<image>.bin for the room node's OTA (ota.h on the node); only inside the update window
+    // (a node image carries the radio key)
+    g_srv.onNotFound([](AsyncWebServerRequest* rq) {
+        const String& u = rq->url();
+        if (u.startsWith("/fw/") && safeSdPath(u.c_str()) && web::updateWindowLeftS() > 0 && logger::sdOk() && SD.exists(u)) {
+            Serial.printf("[web] serving %s\n", u.c_str());
+            rq->send(SD, u, "application/octet-stream");
+            return;
+        }
+        rq->send(404, "text/plain", "not found");
+    });
     g_srv.begin();
     Serial.println("[web] http://192.168.4.1");
 }

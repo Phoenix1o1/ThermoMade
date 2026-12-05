@@ -1,7 +1,8 @@
 // TermoMade base — hidden settings pages (long-press the clock for 2 s on the Home screen).
 //
-// 8 pages, browsed with < > in the header, X returns to Home:
-//   STATO · DATA E ORA · TEMPERATURE · ORARIO · SENSORI · SCHERMO · AVANZATE · SISTEMA
+// 11 pages, browsed with < > in the header, X returns to Home:
+//   STATO · DATA E ORA · TEMPERATURE · ORARIO · SENSORI · SCHERMO · LED E RISPARMIO · AVANZATE ·
+//   SIMULAZIONE · SISTEMA · MANUTENZIONE
 // Every change goes to the control task as a Request (validated and clamped there, saved to
 // NVS 10 s after the last change). Destructive actions need a second tap within 3 s.
 // Reference of every field: docs/07-user-interface.md "Hidden settings".

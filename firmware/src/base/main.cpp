@@ -15,6 +15,7 @@
 #include <esp_task_wdt.h>
 #include "base_config.h"
 #include "cli.h"
+#include "fw_update.h"
 #include "history.h"
 #include "light.h"
 #include "logger.h"
@@ -412,6 +413,8 @@ void controlTask(void*) {
         // 6. snapshot for UI / radio / console, log line every minute
         const Snapshot snap = buildSnapshot(now);
         shared::publish(snap);
+        // a new firmware that got this far (control loop running) is confirmed after 2 min
+        fw_update::confirmIfHealthy(static_cast<uint32_t>(snap.st.uptime_ms / 1000u), true);
         // room node health in the event log (also during a simulation: run 1 missed a 16 h outage)
         if (snap.node.valid) {
             const bool err = snap.node.sensor_error;
@@ -454,6 +457,7 @@ void setup() {
     Relay::begin();   // FIRST: relay inactive (valve CLOSE) before anything else runs
 
     Serial.setTxBufferSize(1024);
+    Serial.setRxBufferSize(1024);   // console 'put' lines are ~540 characters (tools/bench/push_sd.py)
     Serial.begin(115200);
     const esp_reset_reason_t rr = esp_reset_reason();
     g_reset_str = resetReason(rr);
