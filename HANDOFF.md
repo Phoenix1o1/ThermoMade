@@ -45,7 +45,9 @@ Details: `CLAUDE.md` status, `docs/10-roadmap.md` (decisions D32–D36), `docs/0
   `TermoMade-AD5D`, downloads `/fw/heltec8_sht31.bin`, restarts (boot counter 9 → 10 → 11).
   One of three attempts got lost (commands are unacknowledged) → the base now repeats
   reboot/OTA on up to 3 reports until the node restarts.
-- Base self-update from SD: see "Last test" below.
+- **Base self-update from the SD card**: `push_sd.py` copied the 1.39 MB image to `/fw/base_cyd.bin`
+  (8 min over USB), `update` flashed it, the base restarted (`reset software`), showed
+  `FIRMWARE ON TRIAL` and logged `[fw] new firmware confirmed (no rollback)` after 2 min.
 - Native tests: 5 suites pass. Web page: browser test against the mock passes (agent 2).
   UI previews regenerated and reviewed (agent 1).
 
@@ -79,6 +81,8 @@ Details: `CLAUDE.md` status, `docs/10-roadmap.md` (decisions D32–D36), `docs/0
 - Python tools with `/fw/...` arguments under Git Bash: `MSYS_NO_PATHCONV=1`.
 - Serial: the first port open from Windows can reset the CYD (CH340).
 
-## Last test (self-update from the SD card)
+## GitHub
 
-See the end of this file (filled in after the run).
+`gh` 2.106.1 was installed with winget (`C:\Program Files\GitHub CLI\gh.exe`). Log in once:
+`gh auth login --hostname github.com --git-protocol https --web`, then `gh auth setup-git`; after
+that `git push -u origin bench1-followups` and `gh pr create --base main` work.
