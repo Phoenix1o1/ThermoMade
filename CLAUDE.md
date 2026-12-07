@@ -26,7 +26,7 @@ release the heat. A PI controller picks pulse frequency first and pulse width on
 
 Phase 0 planning done (2026-11-09). D1–D5, D7, D9, D10, D19, D20, D22, D24 answered (CYD = 2-USB variant,
 ST7789; PlatformIO; room sensor SHT4x or DHT22; CYD sensor DS18B20).
-Enclosure v1 exists: `hardware/enclosures/termomade_box.scad` + STLs (not yet test-printed).
+Enclosure v1 exists: `hardware/enclosures/termomade_box.scad` + STLs (not yet test-printed); flat back on the wall, mains parts in the 503 box (D37, 2026-12-07).
 **Firmware written (2026-11-09): base v0.2, node v0.1, compiles, 46 native tests pass, NOT yet run
 on hardware.** Base v0.3 adds the web page/JSON API (config on the fly, phone sets the clock). v0.2 = ARRIVO button (D22), 8 hidden settings pages (manual date/time, all
 parameters), LDR light sensing + auto-brightness (D24). Bring-up: `firmware/README.md`.

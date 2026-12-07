@@ -18,7 +18,7 @@ The old thermostat's three wires in the 503 box are therefore:
 ## Relay stage (replaces the thermostat contact)
 
 ```
-            503 wall box                          printed box, mains pocket
+            503 wall box                          503 wall box (behind the flat plate)
   L  ───────────────────────────────┬────────► relay COM
                                     │          relay NO  ─────────► OPEN  (to actuator)
                                     │          relay NC  ─────────► CLOSE (to actuator)
