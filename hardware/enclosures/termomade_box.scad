@@ -3,8 +3,10 @@
 // -----------------------------------------------------------------------------
 //  FRONT : shell with display window, CYD screwed to 4 standoffs, sensor
 //          chamber (DS18B20) below the screen, top lip + 2 lock screws
-//  BASE  : plate screwed to the 503 box + closed mains pocket that sits inside
-//          the 503 box (PSU, relay module, terminal block)
+//  BASE  : flat plate screwed to the 503 box, flush on the wall (default, D37).
+//          The mains parts (PSU, relay module, terminal block) sit tied down in
+//          the 503 box itself and the plate closes it like a cover plate.
+//          mains_pocket = true brings back the v1 printed pocket inside the box.
 //
 //  Assembly: base on the 503 box -> wire -> CYD in the front -> plug LV harness
 //            -> front held 3.5 mm high, pushed to the wall, slid down (top lip
@@ -73,7 +75,9 @@ b503_slot = 2;
 // ghost only: approx inner [w, h, depth]
 b503_inner = [96, 50, 45];
 
-/* [Mains pocket (inside the 503 box)] */
+/* [Mains parts (inside the 503 box)] */
+// false = flat back, parts loose in the 503 box (D37); true = v1 printed pocket + cradles
+mains_pocket = false;
 pocket_w = 72;
 pocket_h = 42;
 pocket_d = 30;
@@ -87,10 +91,21 @@ term_size = [25, 10, 15];
 term_pos = [20, 11];
 cradle_h = 6;
 cradle_t = 1.6;
-// low-voltage wire passage pocket -> front cavity
+// low-voltage wire passage 503 box -> front cavity
 lv_hole_pos = [27, -12];
 lv_hole_d = 7;
+// sleeve into the pocket (mains_pocket only)
 lv_tube_l = 12;
+// 45 deg chamfer on both ends of the passage (no sharp edge on the insulation)
+lv_chamfer = 1.2;
+// big opening in the plate over the 503 box, for access to the parts and wires.
+// It replaces the LV passage: the 503 box is then open to the CYD side (see docs/13).
+access_hole = false;
+// [w, h] centred on the 503 box; must clear the screw slots
+access_size = [66, 40];
+// corner radius (keep large) and 45 deg edge chamfer
+access_r = 6;
+access_chamfer = 1.2;
 
 /* [CYD ESP32-2432S028] */
 cyd_w = 86;
@@ -110,8 +125,8 @@ view_h = 45;
 view_dx = -2.5;
 // tallest part on the back of the PCB
 back_comp_h = 4.7;
-// plate front face -> PCB back
-cyd_back_clear = 7;
+// plate front face -> PCB back (7 = slimmest; 10 leaves room for the wires and plugs, D37)
+cyd_back_clear = 10;
 // display glass -> inside of the front face
 glass_gap = 0.3;
 // PCB top edge -> inner top wall
@@ -185,10 +200,16 @@ notch_top = in_bot + lock_boss[1] + slide + clr;
 standoff_h = z_fin - z_pcb_t;
 pilot_depth = standoff_h + front_t - pilot_skin;
 
-echo(str("TermoMade box: ", box_w, " x ", box_h, " x ", box_d, " mm above the wall, pocket ",
-         pocket_w, " x ", pocket_h, " x ", pocket_d, " mm into the 503 box"));
+echo(str("TermoMade box: ", box_w, " x ", box_h, " x ", box_d, " mm above the wall, ",
+         mains_pocket ? str("pocket ", pocket_w, " x ", pocket_h, " x ", pocket_d, " mm into the 503 box")
+                      : "flat back (mains parts loose in the 503 box)"));
 echo(str("CYD centre (", cyd_cx, ", ", cyd_cy, "), sensor chamber height ", ch_h, " mm"));
-assert(pocket_w <= b503_screw_dx - 8 - 2, "pocket collides with the 503 screw bosses");
+assert(!access_hole || access_size[0]/2 + 3 <= b503_screw_dx/2 - b503_slot - b503_hole_d/2,
+       "access hole too close to the 503 screw slots");
+assert(!(access_hole && mains_pocket), "access_hole and mains_pocket exclude each other");
+assert(!mains_pocket || pocket_w <= b503_screw_dx - 8 - 2, "pocket collides with the 503 screw bosses");
+assert(abs(lv_hole_pos[0]) + lv_hole_d/2 < b503_inner[0]/2 && abs(lv_hole_pos[1]) + lv_hole_d/2 < b503_inner[1]/2,
+       "LV passage must open into the 503 box");
 assert(div_bot - in_bot >= 12, "sensor chamber too small");
 
 // ----------------------------------------------------------------- helpers
@@ -344,7 +365,7 @@ module base() {
         union() {
             translate([0, (plate_top + plate_bot)/2, 0]) linear_extrude(plate_t)
                 rrect(in_w - 2*clr, plate_top - plate_bot, max(in_r - clr, 0.5));
-            pocket();
+            if (mains_pocket) pocket();
         }
         // 503 fixing screws (slotted)
         for (s = [-1, 1]) translate([s*b503_screw_dx/2, 0, -1]) linear_extrude(plate_t + 2)
@@ -358,8 +379,24 @@ module base() {
                 cube([lock_boss[0] + 2*clr, notch_top - plate_bot + 1, plate_t + 2]);
             translate([x, notch_top - eps, plate_t/2]) rotate([-90, 0, 0]) cylinder(d = lock_pin_d, h = lock_pin_depth);
         }
-        // LV passage
-        translate([lv_hole_pos[0], lv_hole_pos[1], -lv_tube_l - 1]) cylinder(d = lv_hole_d, h = lv_tube_l + plate_t + 2);
+        // access opening over the 503 box (chamfered both faces)
+        if (access_hole) translate([0, 0, -1]) {
+            linear_extrude(plate_t + 2) rrect(access_size[0], access_size[1], access_r);
+            for (z = [1 - eps, plate_t + 1 - access_chamfer + eps]) translate([0, 0, z])
+                hull() {
+                    linear_extrude(eps) rrect(access_size[0] + (z < 2 ? 2*access_chamfer : 0),
+                                              access_size[1] + (z < 2 ? 2*access_chamfer : 0), access_r + (z < 2 ? access_chamfer : 0));
+                    translate([0, 0, access_chamfer]) linear_extrude(eps)
+                        rrect(access_size[0] + (z < 2 ? 0 : 2*access_chamfer), access_size[1] + (z < 2 ? 0 : 2*access_chamfer),
+                              access_r + (z < 2 ? 0 : access_chamfer));
+                }
+        }
+        // LV passage (through the sleeve with the pocket, through the plate only without)
+        lv_l = mains_pocket ? lv_tube_l : 0;
+        translate([lv_hole_pos[0], lv_hole_pos[1], -lv_l - 1]) cylinder(d = lv_hole_d, h = lv_l + plate_t + 2);
+        for (z = [-lv_l, plate_t]) translate([lv_hole_pos[0], lv_hole_pos[1], z])
+            mirror([0, 0, z < plate_t/2 ? 1 : 0]) translate([0, 0, -lv_chamfer])
+                cylinder(d1 = lv_hole_d, d2 = lv_hole_d + 2*lv_chamfer + 2*eps, h = lv_chamfer + eps);
     }
 }
 
@@ -444,7 +481,7 @@ show() if (part == "assembly") {
     // face down on the bed
     translate([0, 0, box_d]) rotate([180, 0, 0]) front();
 } else if (part == "base_print") {
-    // plate front face down, pocket pointing up
+    // plate front face down (pocket, if any, pointing up)
     translate([0, 0, plate_t]) rotate([180, 0, 0]) base();
 } else if (part == "fit_test") {
     // 15-minute print: front face around the display + standoffs.

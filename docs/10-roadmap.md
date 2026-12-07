@@ -29,6 +29,7 @@
 | D33 | Open window / steam | **Pause heating 20 min** on a 0.6 °C drop in 10 min (tap to resume); steam = advice only (2026-12-05, [04 §6.3–6.4](04-control-algorithm.md)) |
 | D34 | Status LED | CYD RGB LED on the back (or a WS2812 on a free pin): red fault, amber warning, cyan window, orange heartbeat while heating, blue breath idle; all adjustable, can be switched off (2026-12-05, `led.h`) |
 | D35 | Remote updates (offline) | Base: web upload, or from the SD card (`/fw/base_cyd.bin`), always with the on-device 10-min window and bootloader rollback (confirmed after 2 min). Node: OTA from the base's SD card over the base's Wi-Fi (`node ota`). Web page replaceable from `/www/index.html` (2026-12-05) |
+| D37 | Back of the box | **Flat plate flush on the wall**; PSU, relay and terminal block tied down in the 503 box itself (no printed pocket). Box 3 mm deeper (22.5 mm) for easier wiring; optional big access hole over the 503 box (`access_hole`); `mains_pocket = true` keeps the v1 pocket as an option (2026-12-07, [13](13-enclosure.md)) |
 | D36 | Heat in the enclosure | CPU 80 MHz while the screen is off, Wi-Fi TX power setting (11 dBm default), chip temperature logged (2026-12-05) |
 | — | Extra requirements | Night setback schedule, Android app for the parents, screen off after 30 s, 2-part OpenSCAD box on the 503 box with PSU inside |
 
@@ -133,11 +134,11 @@
 | Risk | Mitigation |
 |---|---|
 | No neutral at the 503 box | D13 first. Alternatives: bring N, or USB power from a socket |
-| 230 V in a DIY box | Mains parts in a closed pocket inside the 503 box, fuse, enclosed PSU, terminal block, ≥ 6 mm clearances, PETG/ASA (V-0 better). Electrician if unsure |
+| 230 V in a DIY box | Mains parts inside the 503 box, closed by the flat plate (D37), enclosed relay terminals, fuse, enclosed PSU, terminal block, ≥ 6 mm clearances, PETG/ASA (V-0 better). Electrician if unsure |
 | Valve/actuator wear from 2–3× more cycles (each move = 60 s motor run) | Cycle counter, MAX_CYCLES_PER_HOUR, OFF_MIN ≥ 5 min |
 | Night setback raising the bill | Efficient recovery + shallow default + measure both ways |
 | Time lost after power cut | DS3231 on the room node + phone sync. Schedule falls back to Comfort if unknown |
-| CYD sensor biased by box heat | Separate vented chamber, PSU in the wall pocket, learned offset, screen off |
+| CYD sensor biased by box heat | Separate vented chamber, PSU in the 503 box, learned offset, screen off |
 | Parents stuck if electronics fail | Keep the old thermostat as a spare. Short Italian "what to do" card next to the box |
 | Condo rules | Only the thermostat is replaced. Actuator, aux switch and meter untouched |
 

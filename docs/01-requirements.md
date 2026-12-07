@@ -73,8 +73,8 @@ Expected (simulation): **≈ 30 % fewer billed minutes**, RMS temperature error 
 - **Fully offline:** no internet, ever, for any function. Phone access only inside the house.
 - **Parents-proof:** the normal use needs no menus. The app and the Home screen show only
   temperature, +/− and three mode buttons. Advanced settings are hidden.
-- **Mains safety:** 230 V parts (PSU, relay contacts, terminals) in a closed compartment inside the
-  503 box cavity, separated from the low-voltage side.
+- **Mains safety:** 230 V parts (PSU, relay contacts, terminals) inside the
+  503 box cavity, closed by the base plate, separated from the low-voltage side.
 - **Testable:** control logic is pure C++ with injected time, unit-tested on the PC and
   cross-checked against the Python simulator.
 - **Accuracy:** control temperature within ±0.2 °C after calibration.
