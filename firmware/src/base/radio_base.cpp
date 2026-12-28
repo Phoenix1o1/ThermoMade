@@ -55,7 +55,7 @@ QueueHandle_t g_rxq = nullptr;
 NodeEntry g_nodes[cfg::kMaxNodes];
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 uint8_t g_net_id = 0;
-uint8_t g_channel = 1;
+std::atomic<uint8_t> g_channel{1};   // the real one: it follows the router while the base is on a Wi-Fi (net.cpp)
 uint8_t g_ap_mac[6] = {};
 volatile uint32_t g_pair_until_ms = 0;
 volatile bool g_pair_open = false;
@@ -168,6 +168,7 @@ void sendSealed(const uint8_t* mac, void* frame, size_t body_len, size_t cap) {
 
 uint8_t timeSrcWire() {
     switch (timekeeper::source()) {
+        case TimeSrc::Ntp:                              // as good as the phone: the node sets its RTC
         case TimeSrc::Manual: return tmp::kTimePhone;
         case TimeSrc::NodeRtc: return tmp::kTimeNodeRtc;
         default: return tmp::kTimeNone;   // SD backup: approximate, never copied into a node RTC
@@ -378,6 +379,21 @@ void setTxPower(uint8_t quarter_dbm) {
     // less RF power = less heat in the box; one flat needs little (node RSSI was -30..-50 dBm at 19.5 dBm)
     if (esp_wifi_set_max_tx_power(static_cast<int8_t>(quarter_dbm)) == ESP_OK)
         Serial.printf("[radio] tx power %.1f dBm\n", quarter_dbm / 4.0);
+}
+
+void setChannel(uint8_t ch) {
+    if (ch < 1 || ch > 13 || ch == g_channel) return;
+    Serial.printf("[radio] channel %u -> %u (the node follows within ~2 min)\n", g_channel.load(), ch);
+    g_channel = ch;
+}
+uint8_t channel() { return g_channel; }
+
+uint32_t anyNodeAgeMs() {
+    uint32_t best = UINT32_MAX;
+    const uint32_t now = millis();
+    for (auto& n : g_nodes)
+        if (n.used && n.heard && now - n.last_rx_ms < best) best = now - n.last_rx_ms;
+    return best;
 }
 
 void openPairing() {

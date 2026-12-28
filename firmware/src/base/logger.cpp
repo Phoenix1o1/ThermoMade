@@ -4,8 +4,10 @@
 #include <SPI.h>
 #include <time.h>
 #include <atomic>
+#include <esp_random.h>
 #include "base_config.h"
 #include "timekeeper.h"
+#include "tm_sync.h"
 #include "tm_util.h"
 
 namespace {
@@ -23,6 +25,8 @@ struct SampleRec {
     uint16_t cpu_mhz, node_bat_mv, node_err, node_err_total;
     int8_t node_bat_pct;
     uint8_t held, window, limp_profile, node_sensor_err;
+    uint32_t boot;
+    uint8_t time_src;
     // bench simulation (sim.h): the line goes to /log/sim-YYYY-MM-DD.csv with these columns
     bool sim;
     uint8_t sim_ambient, sim_valve;
@@ -50,6 +54,12 @@ volatile bool g_ok = false;
 std::atomic<uint32_t> g_dropped{0};
 std::atomic<uint32_t> g_beat_ms{0};     // logger task heartbeat (sdOk() is false if it hangs)
 char g_last_day[16] = "";
+uint32_t g_boot = 0;
+std::atomic<uint32_t> g_card{0};         // random number of this card (/log/card.id), 0 = no card
+std::atomic<uint32_t> g_mounts{0};       // +1 at every mount: a file list started before is void
+bool g_nt_used = false, g_nt_anchored = false;   // lines without a clock were written in this boot
+portMUX_TYPE g_cur_mux = portMUX_INITIALIZER_UNLOCKED;
+logger::CurFile g_cur[2];                // files being written: [0] minutes, [1] events
 // Files that got their header in this boot: a new firmware may add columns, so the first line
 // after a boot repeats the header (tools/analysis/tm_logs.py reads repeated headers by name).
 char g_hdr_done[4][40] = {};
@@ -57,12 +67,12 @@ char g_hdr_done[4][40] = {};
 constexpr const char* kSampleHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
     "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
-    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total\n";
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total,boot,time_src\n";
 // simulated minutes: same columns, then the model's (never mixed with the real days)
 constexpr const char* kSimHeader =
     "unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,period,boost,u,p,i,valve,reason,"
     "billed_today_s,pulses_today,alarms,limp,humidity,dew_c,rssi,node_age_s,arrival,light_pct,"
-    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total,"
+    "held,window,limp_profile,chip_c,cpu_mhz,node_bat_mv,node_bat_pct,node_sensor_err,node_err,node_err_total,boot,time_src,"
     "sim_ambient,sim_air,sim_mass,sim_return,sim_out,sim_power_w,sim_valve,sim_open_s,sim_heat_kwh,real_room\n";
 constexpr const char* kEventHeader = "unix,local,uptime_s,event,a,b,x,y\n";
 
@@ -85,9 +95,28 @@ const char* eventName(tmc::EventType t) {
     return "?";
 }
 
+// Every card gets a number the first time it is used: the copy on the VPS keeps cards apart.
+uint32_t cardIdOnCard() {
+    char b[12] = "";
+    File f = SD.open("/log/card.id", FILE_READ);
+    if (f) {
+        const size_t n = f.readBytes(b, 8);
+        f.close();
+        b[n] = 0;
+        const uint32_t v = static_cast<uint32_t>(strtoul(b, nullptr, 16));
+        if (n == 8 && v) return v;
+    }
+    const uint32_t v = esp_random() | 1u;
+    f = SD.open("/log/card.id", FILE_WRITE);
+    if (!f) return 0;
+    f.printf("%08lx\n", static_cast<unsigned long>(v));
+    f.close();
+    return v;
+}
+
 bool mount() {
     g_spi.begin(cfg::kPinSdSck, cfg::kPinSdMiso, cfg::kPinSdMosi, cfg::kPinSdCs);
-    if (!SD.begin(cfg::kPinSdCs, g_spi, 10000000, "/sd", 2)) {
+    if (!SD.begin(cfg::kPinSdCs, g_spi, 10000000, "/sd", 4)) {   // 4 open files: log, list, copy to the VPS, web
         SD.end();
         return false;
     }
@@ -96,6 +125,8 @@ bool mount() {
         return false;
     }
     if (!SD.exists("/log")) SD.mkdir("/log");
+    g_card = cardIdOnCard();
+    ++g_mounts;
     Serial.printf("[log] SD mounted, %llu MB\n", static_cast<unsigned long long>(SD.cardSize() >> 20));
     return true;
 }
@@ -133,31 +164,17 @@ bool appendLine(const char* path, const char* header, const char* line) {
         if (!stored) { memmove(g_hdr_done[0], g_hdr_done[1], sizeof g_hdr_done - sizeof g_hdr_done[0]); strncpy(g_hdr_done[3], path, 39); }
     }
     ok = ok && f.print(line) == strlen(line);
+    const uint32_t size = static_cast<uint32_t>(f.size());
     f.close();
+    const char* name = strrchr(path, '/') + 1;
+    if (tmy::logNameOk(name)) {
+        portENTER_CRITICAL(&g_cur_mux);
+        logger::CurFile& c = g_cur[strncmp(name, "ev-", 3) == 0 ? 1 : 0];
+        strncpy(c.name, name, sizeof c.name - 1);
+        c.size = size;
+        portEXIT_CRITICAL(&g_cur_mux);
+    }
     return ok;
-}
-
-// events.csv and notime.csv grow forever otherwise: above the limit the file becomes
-// <name>-old.csv (replacing the previous one) and a new one starts. Checked every 10 min.
-void rotateIfBig(const char* path, const char* old_path, size_t max_bytes) {
-    File f = SD.open(path, FILE_READ);
-    if (!f) return;
-    const size_t sz = f.size();
-    f.close();
-    if (sz <= max_bytes) return;
-    SD.remove(old_path);
-    SD.rename(path, old_path);
-    Serial.printf("[log] %s rotated (%lu bytes)\n", path, static_cast<unsigned long>(sz));
-}
-
-void rotateLogs() {
-    static uint32_t last_ms = 0;
-    static bool first = true;
-    if (!first && millis() - last_ms < 600000u) return;
-    first = false;
-    last_ms = millis();
-    rotateIfBig("/log/events.csv", "/log/events-old.csv", 1024u * 1024u);
-    rotateIfBig("/log/notime.csv", "/log/notime-old.csv", 4u * 1024u * 1024u);
 }
 
 // Keep 10 % of the card free: delete the oldest daily files (once per day).
@@ -190,7 +207,6 @@ void fmtFloat(char* out, size_t n, float v, bool valid, int dec) {
 }
 
 bool write(const LogItem& it) {
-    rotateLogs();
     char local[24];
     localStamp(it.unix, local, sizeof local);
     char line[512];
@@ -223,8 +239,9 @@ bool write(const LogItem& it) {
             char bp[8] = "", bm[8] = "";
             if (s.node_bat_pct >= 0) snprintf(bp, sizeof bp, "%d", s.node_bat_pct);
             if (s.node_bat_mv) snprintf(bm, sizeof bm, "%u", s.node_bat_mv);
-            snprintf(line + n, sizeof line - n, ",%u,%u,%u,%.1f,%u,%s,%s,%u,%u,%u\n", s.held, s.window, s.limp_profile,
-                     static_cast<double>(s.chip_c), s.cpu_mhz, bm, bp, s.node_sensor_err, s.node_err, s.node_err_total);
+            snprintf(line + n, sizeof line - n, ",%u,%u,%u,%.1f,%u,%s,%s,%u,%u,%u,%lu,%u\n", s.held, s.window, s.limp_profile,
+                     static_cast<double>(s.chip_c), s.cpu_mhz, bm, bp, s.node_sensor_err, s.node_err, s.node_err_total,
+                     static_cast<unsigned long>(s.boot), s.time_src);
         }
         char path[40];
         if (s.sim) {
@@ -238,19 +255,35 @@ bool write(const LogItem& it) {
             snprintf(path, sizeof path, "/log/sim-%s.csv", day);
             return appendLine(path, kSimHeader, line);
         }
+        if (!it.unix) {   // no clock: one file per boot, dated afterwards from its anchor line
+            snprintf(path, sizeof path, "/log/nt-%lu.csv", static_cast<unsigned long>(g_boot));
+            g_nt_used = true;
+            return appendLine(path, kSampleHeader, line);
+        }
+        if (g_nt_used && !g_nt_anchored && s.time_src != static_cast<uint8_t>(TimeSrc::SdBackup)) {
+            char anchor[64], nt[40];
+            snprintf(nt, sizeof nt, "/log/nt-%lu.csv", static_cast<unsigned long>(g_boot));
+            snprintf(anchor, sizeof anchor, "#anchor,%lu,%lu,%lu\n", static_cast<unsigned long>(s.boot),
+                     static_cast<unsigned long>(it.unix), static_cast<unsigned long>(s.uptime_s));
+            g_nt_anchored = appendLine(nt, nullptr, anchor);
+        }
         snprintf(path, sizeof path, "/log/%s.csv", day);
         return appendLine(path, kSampleHeader, line);
     }
+    // events: one file a day (or per boot without a clock), so files only grow and keep their name
+    char epath[40];
+    if (it.unix) snprintf(epath, sizeof epath, "/log/ev-%.10s.csv", local);
+    else snprintf(epath, sizeof epath, "/log/ev-nt-%lu.csv", static_cast<unsigned long>(g_boot));
     if (it.kind == Kind::Event) {
         const tmc::Event& e = it.e;
         snprintf(line, sizeof line, "%lu,%s,%lu,%s,%u,%u,%.3f,%.3f\n", static_cast<unsigned long>(it.unix), local,
                  static_cast<unsigned long>(e.uptime_ms / 1000u), eventName(e.type), e.a, e.b, static_cast<double>(e.x),
                  static_cast<double>(e.y));
-        return appendLine("/log/events.csv", kEventHeader, line);
+        return appendLine(epath, kEventHeader, line);
     }
     snprintf(line, sizeof line, "%lu,%s,%lu,text,0,0,0,0,%s\n", static_cast<unsigned long>(it.unix), local,
              static_cast<unsigned long>(millis() / 1000u), it.text);
-    return appendLine("/log/events.csv", kEventHeader, line);
+    return appendLine(epath, kEventHeader, line);
 }
 
 // ---- time backup on the card ----
@@ -381,7 +414,8 @@ void post(const LogItem& it) {
 
 namespace logger {
 
-void begin() {
+void begin(uint32_t boot) {
+    g_boot = boot;
     g_q = xQueueCreate(24, sizeof(LogItem));
     g_sd_mtx = xSemaphoreCreateMutex();
     g_ok = mount();
@@ -397,6 +431,8 @@ void sample(const Snapshot& snap) {
     SampleRec& s = it.s;
     s = SampleRec{};
     s.uptime_s = static_cast<uint32_t>(st.uptime_ms / 1000u);
+    s.boot = snap.boot;
+    s.time_src = static_cast<uint8_t>(snap.time_src);
     s.src = static_cast<uint8_t>(st.fusion.src);
     s.t_ctrl = static_cast<float>(st.fusion.t_c);
     s.room_ok = st.fusion.room_ok;
@@ -487,6 +523,61 @@ bool lockCard(uint32_t wait_ms) {
 }
 void unlockCard() { xSemaphoreGive(g_sd_mtx); }
 uint32_t dropped() { return g_dropped; }
+
+uint32_t cardId() { return g_ok ? g_card.load() : 0; }
+
+CurFile current(int i) {
+    portENTER_CRITICAL(&g_cur_mux);
+    const CurFile c = g_cur[i ? 1 : 0];
+    portEXIT_CRITICAL(&g_cur_mux);
+    return c;
+}
+
+int readPiece(const char* name, uint32_t offset, uint8_t* buf, size_t cap) {
+    char path[48];
+    if (!tmy::logNameOk(name)) return -1;
+    snprintf(path, sizeof path, "/log/%s", name);
+    if (!lockCard(3000)) return -1;
+    int n = -1;
+    File f = SD.open(path, FILE_READ);
+    if (f && !f.isDirectory()) {
+        const uint32_t size = static_cast<uint32_t>(f.size());
+        n = 0;
+        if (offset < size && f.seek(offset)) n = static_cast<int>(f.read(buf, size - offset < cap ? size - offset : cap));
+    }
+    if (f) f.close();
+    unlockCard();
+    return n;
+}
+
+// The folder is read a few files at a time, so the logger never waits long for the card.
+bool ListReader::next(char* out, size_t cap, bool* last) {
+    *last = false;
+    size_t pos = 0;
+    if (cap) out[0] = 0;
+    if (!lockCard(3000)) return false;
+    if (!open_) {
+        dir_ = SD.open("/log");
+        mount_ = g_mounts;
+        open_ = true;
+    }
+    bool ok = dir_ && mount_ == g_mounts;
+    while (ok && pos + 48 < cap) {
+        File f = dir_.openNextFile();
+        if (!f) { *last = true; break; }
+        const char* slash = strrchr(f.name(), '/');
+        const char* name = slash ? slash + 1 : f.name();
+        if (!f.isDirectory() && tmy::logNameOk(name))
+            pos += static_cast<size_t>(snprintf(out + pos, cap - pos, "%s;%lu\n", name, static_cast<unsigned long>(f.size())));
+        f.close();
+    }
+    if (!ok || *last) {
+        if (dir_) dir_.close();
+        open_ = false;
+    }
+    unlockCard();
+    return ok;
+}
 
 void putBegin(const char* path, uint32_t size) {
     if (!safePath(path) || strlen(path) >= sizeof g_put.path - 6) { Serial.println("ERR bad path"); return; }

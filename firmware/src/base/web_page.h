@@ -36,6 +36,8 @@ td{padding:6px 2px;border-top:1px solid #33363c;font-size:14px;overflow-wrap:any
 td:last-child{text-align:right;white-space:nowrap}
 a{color:#7cc4ff}
 input,select{background:#0c0d0f;color:var(--fg);border:1px solid #444;border-radius:8px;padding:8px;font-size:15px;width:96px}
+textarea{width:100%;height:110px;background:#0c0d0f;color:var(--fg);border:1px solid #444;border-radius:8px;font:12px monospace}
+input.w{width:190px}
 input.ok{border-color:#2e7d32} input.bad{border-color:var(--red)}
 label{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;font-size:15px}
 pre,.pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
@@ -75,6 +77,14 @@ pre,.pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
  <button onclick="cmd('boost',60)" style="flex:0 0 auto">Boost 60'</button>
  <button onclick="cmd('stop')" style="flex:0 0 auto">Stop</button>
 </div></div>
+
+<details id="retd"><summary>Ritorno programmato</summary>
+ <p class="dim" id="rettxt"></p>
+ <label>Torno il <input type="datetime-local" id="retat" class="w"></label>
+ <label>Inizia a scaldare (ore prima) <input type="number" id="retlead" min="1" max="48"></label>
+ <div class="row"><button onclick="setRet()">VIA fino a questa data</button><button id="retoff" onclick="cmd('return_off',undefined,null,1)">Annulla ritorno</button></div>
+ <p class="dim">La casa resta su VIA e si scalda in tempo, a impulsi. Funziona anche senza Internet.</p>
+</details>
 
 <details id="cfg"><summary>Impostazioni</summary>
  <label>Profilo riscaldamento <select id="prof" onchange="cmd('profile',this.value,null,1)" style="width:150px">
@@ -121,6 +131,23 @@ pre,.pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}
   <b>/fw</b> (sezione “File e aggiornamenti”) il file del sensore, per esempio <b>heltec8_sht31.bin</b>. Il sensore lo
   scarica dal termostato da solo.</p>
   <div class="row"><button id="otabtn" onclick="nodeOta()">Aggiorna sensore</button></div>
+ </details>
+
+ <details id="net"><summary>Rete (Internet)</summary>
+  <p id="nettxt"></p><p class="dim pre" id="netinfo"></p>
+  <div class="row"><button id="neton" onclick="netSet({a:S.net=='off'||S.net=='held'?'on':'off'})">Accendi rete</button></div>
+  <hr style="border-color:#33363c">
+  <label>Rete Wi-Fi <select id="wslot" onchange="wfill()"><option value="0">1</option><option value="1">2</option><option value="2">3</option></select></label>
+  <label>Nome <input id="wssid" class="w" maxlength="32" autocapitalize="off"></label>
+  <label>Password <input id="wpass" class="w" type="password" maxlength="63" autocomplete="off"></label>
+  <div class="row"><button onclick="netSet({a:'wifi',slot:$('wslot').value,ssid:$('wssid').value,pass:$('wpass').value})">Salva Wi-Fi</button></div>
+  <hr style="border-color:#33363c">
+  <p class="dim">Server: incolla qui il testo creato sul server (tmctl.py, file <b>thermostat.txt</b>).</p>
+  <textarea id="vtext" spellcheck="false"></textarea>
+  <div class="row"><button onclick="netSet({a:'vps',text:$('vtext').value})">Salva server</button></div>
+  <label>Solo indirizzo <input id="vhost" class="w" maxlength="64" autocapitalize="off"></label>
+  <label>Porta <input id="vport" type="number" min="1" max="65535"></label>
+  <div class="row"><button onclick="netSet({a:'host',host:$('vhost').value.trim(),port:$('vport').value})">Cambia indirizzo</button></div>
  </details>
 
  <details id="files"><summary>File e aggiornamenti</summary>
@@ -227,6 +254,8 @@ function render(){const s=S;if(!s)return;
   'Caricamenti e aggiornamenti bloccati: sul termostato premi MANUTENZIONE → AGGIORNA BASE (resta aperto 10 minuti).';
  $('learn').textContent='Il termostato impara da solo: quanto aprire senza sensori, la correzione del suo sensore interno ('+
   (s.offset==null?'-':s.offset.toFixed(2)+' °C')+') e la giornata tipo ('+s.profile_slots+' mezz’ore su 48). Azzera solo se qualcosa è cambiato (es. sensore spostato).';
+ $('rettxt').textContent=s.ret_at?(s.ret_on?'Sto già scaldando per il ritorno di ':'Ritorno: ')+new Date(s.ret_at*1000).toLocaleString('it-IT',{weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}):'Nessun ritorno programmato.';
+ $('retoff').disabled=!s.ret_at;
  if(document.activeElement!=$('prof'))$('prof').value=s.profile;
  if(!filled)fill();
  $('diag').textContent=`T ${s.t} (${s.src}${s.held?', stima':''})  stanza ${s.t_room}  CYD ${s.t_base} (corr ${s.offset})
@@ -237,6 +266,21 @@ finestra ${s.window?s.window_left_s+' s':'no'}  giornata tipo ${s.profile_slots}
 nodo ${s.node?s.node_age_s+' s fa, '+s.rssi+' dBm':'NON accoppiato'}  SD ${s.sd?'ok':'NO'}
 chip ${s.chip_c} °C  CPU ${s.cpu_mhz} MHz  eco ${s.eco_cpu}  Wi-Fi ${s.tx_dbm} dBm  LED ${L.state}
 fw ${s.fw}  acceso da ${Math.floor(s.uptime_s/3600)}h${Math.floor(s.uptime_s%3600/60)}m  reset ${s.reset}`}
+const RN={saved:'Salvato','bad address':'Indirizzo non valido','bad host':'Indirizzo non valido','bad network name':'Nome della rete non valido',
+ 'password: 8 to 63 characters':'Password: da 8 a 63 caratteri','certificate missing':'Manca il certificato: incolla tutto il testo','storage full':'Memoria piena'};
+let N=null,netFilled=false;
+function wfill(){if(N){$('wssid').value=N['w'+$('wslot').value];$('wpass').value='';$('wpass').placeholder=$('wssid').value?'salvata':''}}
+function netLoad(){tf('/api/net').then(r=>r.json()).then(n=>{N=n;$('nettxt').textContent=n.txt;
+ $('netinfo').textContent=(n.ssid?'Wi-Fi '+n.ssid+', '+n.rssi+' dBm, canale '+n.ch+'\n':'')+'Server '+(n.host?n.host+':'+n.port:'non impostato')+(n.host&&!n.ready?' (mancano accesso o certificato)':'')+
+  (n.sent_kb?'\nRegistro inviato: '+n.sent_kb+' kB':'')+(n.err?'\nUltimo problema: '+n.err:'')+'\nMemoria libera '+kb(n.heap)+' (minimo '+kb(n.heap_min)+', blocco '+kb(n.heap_big)+')';
+ $('neton').textContent=n.state=='off'||n.state=='held'?'Accendi rete':'Spegni rete';
+ if(!netFilled){netFilled=true;wfill();$('vhost').value=n.host;$('vport').value=n.port}}).catch(()=>{})}
+function netSet(o){post('/api/net',o).then(r=>{toast(RN[r.msg]||r.msg||'Fatto',!r.ok);if(r.ok){netFilled=false;if(o.a=='vps')$('vtext').value='';setTimeout(netLoad,700)}})}
+const dl=d=>d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate())+'T'+p2(d.getHours())+':'+p2(d.getMinutes());
+function setRet(){const v=$('retat').value,t=v?Math.floor(new Date(v).getTime()/1000):0;
+ if(!t||t*1000<=Date.now()){toast('Scegli una data futura',1);return}cmd('return',t,{v2:$('retlead').value},1)}
+function fillRet(){if(!S)return;const d=S.ret_at?new Date(S.ret_at*1000):new Date(Date.now()+864e5*(((5-new Date().getDay()+7)%7)||7));
+ if(!S.ret_at)d.setHours(18,0,0,0);$('retat').value=dl(d);$('retlead').value=S.ret_lead}
 function fill(){const s=S;if(!s)return;filled=true;const L=s.led||{};
  if(s.sched_day>=0)$('sd').value=hm(s.sched_day);if(s.sched_night>=0)$('sn').value=hm(s.sched_night);
  $('st').value=s.scr_timeout;$('sx').value=s.scr_max;$('sm').value=s.scr_min;$('sa').value=s.scr_auto;
@@ -282,6 +326,7 @@ function loadParams(){tf('/api/params').then(r=>r.json()).then(ps=>{const t=$('p
   i.onchange=()=>post('/api/set',{name:p.name,value:i.value}).then(r=>{i.className=r.ok?'ok':'bad';toast((r.ok?p.name+': ':'Non riuscito: ')+said(r),!r.ok);setTimeout(loadParams,1500)});
   tr.insertCell().appendChild(i)})}).catch(()=>{toast('Parametri non disponibili',1)})}
 [].forEach.call(document.querySelectorAll('details'),d=>d.addEventListener('toggle',()=>{if(!d.open)return;if(d.id=='cfg')fill(); // refill the forms from the base only when Impostazioni opens
+ if(d.id=='retd')fillRet();if(d.id=='net'){netFilled=false;netLoad()}
  if(d.id=='adv')loadParams();if(d.id=='files')loadFiles()}));
 let hH=6;
 [1,3,6,12,24,48].forEach(h=>{const b=document.createElement('button');b.textContent=h+'h';b.id='h'+h;b.onclick=()=>{hH=h;graph()};$('hr').appendChild(b)});
@@ -302,6 +347,7 @@ function graph(){[1,3,6,12,24,48].forEach(h=>$('h'+h).className=h==hH?'on':'');
  if(!d.t.some(v=>v!==null))h+='<text x="254" y="100" fill="#f2f2f2" font-size="15" text-anchor="middle">Dati in raccolta: un punto ogni 2 minuti</text>';
  g.innerHTML=h}).catch(()=>{})}
 graph();setInterval(graph,60000);
+setInterval(()=>{if($('net').open&&$('cfg').open)netLoad()},4000);
 poll();setInterval(poll,2000);setInterval(render,500);
 </script></body></html>
 )HTML";

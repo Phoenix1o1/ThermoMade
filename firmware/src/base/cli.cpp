@@ -7,6 +7,7 @@
 #include "led.h"
 #include "light.h"
 #include "logger.h"
+#include "net.h"
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
@@ -66,6 +67,8 @@ void help() {
         "  window resume   (end an open-window heating pause now)\n"
         "  led on|off | led <bright 1-255> [period ms] [pulse ms] [idle 0/1] [night-dim 0/1] | led test <r> <g> <b> [s]\n"
         "  power eco 0|1 | power tx <dBm 2-19.5>   (CPU 80 MHz with the screen off; Wi-Fi power)\n"
+        "  return YYYY-MM-DD HH:MM [lead h] | return off   (planned return: VIA until it is time to warm up)\n"
+        "  net | net on|off | net host <name or address> [port]   (remote access; the rest on the web page, RETE)\n"
         "  touch on|off | cal <xmin> <xmax> <ymin> <ymax> <swap> <invx> <invy>\n"
         "  screen <timeout_s> [max 10-255] [min 1-255] [auto 0/1]\n"
         "  reset-learning duty|offset|profile|all | save | reboot | factory YES\n"
@@ -83,6 +86,17 @@ void printSchedule(const tmc::WeekSchedule& w) {
         }
         Serial.println();
     }
+}
+
+void netStatus() {
+    const net::Shown c = net::shown();
+    const net::View v = net::view();
+    Serial.printf("net    %s", net::stateName(v.state));
+    if (c.enabled)
+        Serial.printf("  wifi '%s' %d dBm ch %u  vps %s:%u%s  up %lu s, sent %lu kB, retry %lu s", v.ssid, v.rssi, v.channel, c.host,
+                      c.port, c.ready ? "" : " (login or certificate missing)", static_cast<unsigned long>(v.online_s),
+                      static_cast<unsigned long>(v.sent_kb), static_cast<unsigned long>(v.retry_s));
+    Serial.printf("%s%s\n", v.last_error[0] ? "  last problem: " : "", v.last_error);
 }
 
 void status() {
@@ -154,6 +168,17 @@ void status() {
                   static_cast<double>(s.chip_c), s.cpu_mhz, s.cfg.eco_cpu ? "on" : "off", s.cfg.wifi_tx_qdbm / 4.0,
                   led::stateName(), s.cfg.led.enabled ? "on" : "off", s.cfg.led.bright,
                   fw_update::pendingVerify() ? "  FIRMWARE ON TRIAL (confirmed after 2 min)" : "");
+    Serial.printf("heap   free %lu, lowest %lu, largest block %lu\n", static_cast<unsigned long>(ESP.getFreeHeap()),
+                  static_cast<unsigned long>(ESP.getMinFreeHeap()), static_cast<unsigned long>(ESP.getMaxAllocHeap()));
+    if (s.ret.at) {
+        char b[24];
+        const time_t t = static_cast<time_t>(s.ret.at);
+        struct tm lt;
+        localtime_r(&t, &lt);
+        strftime(b, sizeof b, "%Y-%m-%d %H:%M", &lt);
+        Serial.printf("return %s, heating %s\n", b, s.ret.started ? "ON for it" : "starts in time");
+    }
+    netStatus();
     const SimView& v = s.sim;
     if (v.active)
         Serial.printf("SIM    %.1f h, ambient %s, air %.2f sensor %.2f mass %.2f return %.1f out %.1f C, %.0f W, "
@@ -169,6 +194,25 @@ void printParam(const tmc::ControlParams& p, int i) {
     const double v = getParam(p, i);
     if (kParams[i].type == PType::F64) Serial.printf("  %-28s %.4g %s\n", kParams[i].name, v, kParams[i].unit);
     else Serial.printf("  %-28s %.0f %s\n", kParams[i].name, v, kParams[i].unit);
+}
+
+// "2026-12-28" "18:30[:05]" (local time) -> unix, 0 = invalid
+uint32_t parseLocal(const char* date, const char* clock) {
+    int Y = 0, M = 0, D = 0, h = 0, m = 0, sec = 0;
+    if (!date || !clock || sscanf(date, "%d-%d-%d", &Y, &M, &D) != 3 ||
+        sscanf(clock, "%d:%d:%d", &h, &m, &sec) < 2 || Y < 2025 || Y > 2099 || M < 1 || M > 12 || D < 1 ||
+        D > 31 || h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59)
+        return 0;
+    struct tm lt = {};
+    lt.tm_year = Y - 1900;
+    lt.tm_mon = M - 1;
+    lt.tm_mday = D;
+    lt.tm_hour = h;
+    lt.tm_min = m;
+    lt.tm_sec = sec;
+    lt.tm_isdst = -1;   // let the TZ rules decide (CET / CEST)
+    const time_t t = mktime(&lt);
+    return t > 0 && lt.tm_mday == D ? static_cast<uint32_t>(t) : 0;
 }
 
 bool parseMode(const char* s, tmc::Mode* m) {
@@ -234,23 +278,8 @@ void cmdSched(char* save) {
 void cmdTime(char* save) {
     const char* date = strtok_r(nullptr, " ", &save);
     const char* clock = strtok_r(nullptr, " ", &save);
-    int Y = 0, M = 0, D = 0, h = 0, m = 0, sec = 0;
-    if (!date || !clock || sscanf(date, "%d-%d-%d", &Y, &M, &D) != 3 ||
-        sscanf(clock, "%d:%d:%d", &h, &m, &sec) < 2 || Y < 2025 || Y > 2099 || M < 1 || M > 12 || D < 1 ||
-        D > 31 || h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59) {
-        Serial.println("ERR usage: time YYYY-MM-DD HH:MM[:SS]  (local time)");
-        return;
-    }
-    struct tm lt = {};
-    lt.tm_year = Y - 1900;
-    lt.tm_mon = M - 1;
-    lt.tm_mday = D;
-    lt.tm_hour = h;
-    lt.tm_min = m;
-    lt.tm_sec = sec;
-    lt.tm_isdst = -1;   // let the TZ rules decide (CET / CEST)
-    const time_t t = mktime(&lt);
-    if (t <= 0 || lt.tm_mday != D) { Serial.println("ERR invalid date"); return; }
+    const uint32_t t = parseLocal(date, clock);
+    if (!t) { Serial.println("ERR usage: time YYYY-MM-DD HH:MM[:SS]  (local time)"); return; }
     post(ReqType::SetTime, 0, 0.0, static_cast<uint32_t>(t));
     Serial.printf("OK time set request: unix %lu\n", static_cast<unsigned long>(t));
 }
@@ -266,6 +295,38 @@ void execute(char* line) {
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { help(); return; }
     if (!strcmp(cmd, "status") || !strcmp(cmd, "s")) { status(); return; }
     if (!strcmp(cmd, "ldr")) { light::diag(); return; }
+    if (!strcmp(cmd, "return")) {
+        args();
+        const char* a3 = strtok_r(nullptr, " ", &save);
+        long lead = 0;
+        if (a1 && !strcmp(a1, "off")) { post(ReqType::CancelReturn); Serial.println("OK"); return; }
+        const uint32_t t = parseLocal(a1, a2);
+        if (!t || (a3 && (!parseLong(a3, &lead) || lead < 1 || lead > 48))) {
+            Serial.println("ERR usage: return YYYY-MM-DD HH:MM [lead 1-48 h] | return off");
+            return;
+        }
+        post(ReqType::SetReturn, static_cast<int32_t>(lead), 1.0, t);
+        Serial.println("OK VIA until it is time to warm up (see 'status')");
+        return;
+    }
+    if (!strcmp(cmd, "net")) {
+        args();
+        const char* a3 = strtok_r(nullptr, " ", &save);
+        long port = 8883;
+        char msg[80] = "OK";
+        if (a1 && (!strcmp(a1, "on") || !strcmp(a1, "off"))) {
+            if (!net::setEnabled(!strcmp(a1, "on"))) strcpy(msg, "ERR not saved");
+        } else if (a1 && !strcmp(a1, "host") && a2 && (!a3 || (parseLong(a3, &port) && port > 0 && port < 65536))) {
+            net::setHost(a2, static_cast<uint16_t>(port), msg, sizeof msg);
+        } else if (a1) {
+            strcpy(msg, "ERR usage: net | net on|off | net host <name or address> [port]");
+        } else {
+            netStatus();
+            return;
+        }
+        Serial.println(msg);
+        return;
+    }
     if (!strcmp(cmd, "ls")) {
         args();
         logger::list(a1 ? a1 : "/log");

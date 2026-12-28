@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <cmath>
 #include "history.h"
+#include "net.h"
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -16,6 +17,8 @@ extern uint32_t g_now_ms;
 extern Snapshot g_snap;
 extern std::vector<Request> g_requests;
 extern TouchPoint g_touch;
+extern net::View g_net;
+extern net::Shown g_net_cfg;
 
 static std::string g_out = ".";
 
@@ -336,7 +339,8 @@ int main(int argc, char** argv) {
     tap(290, 12, 2300);
     static const char* kNames[] = {"menu_1_stato",   "menu_2_ora",          "menu_3_temperature", "menu_4_orario",
                                    "menu_5_sensori", "menu_6_schermo",      "menu_7_led",         "menu_8_avanzate",
-                                   "menu_9_simulazione", "menu_10_sistema", "menu_11_manutenzione"};
+                                   "menu_9_simulazione", "menu_10_sistema", "menu_11_manutenzione",
+                                   "menu_12_ritorno", "menu_13_rete"};
     const int kN = sizeof kNames / sizeof kNames[0];
     for (int p = 0; p < kN; ++p) {
         shot(kNames[p]);
@@ -384,10 +388,43 @@ int main(int argc, char** argv) {
             tap(240, 96);
             shot("menu_11_manutenzione_sensore");
         }
+        if (p == 11) {                // RITORNO: hour selected, then stored
+            tap(240, 136);
+            const Snapshot keep = g_snap;
+            g_snap.ret.at = g_snap.unix_time + 4 * 86400;
+            run(600);
+            shot("menu_12_ritorno_impostato");
+            g_snap = keep;
+        }
+        if (p == 12) {                // RETE: connected
+            g_net_cfg.enabled = g_net_cfg.ready = true;
+            snprintf(g_net_cfg.ssid[0], 33, "Ripetitore 4G");
+            snprintf(g_net_cfg.host, 65, "casa.example.org");
+            g_net.state = net::State::Online;
+            snprintf(g_net.ssid, 33, "Ripetitore 4G");
+            g_net.rssi = -71;
+            g_net.online_s = 1980;
+            g_net.sent_kb = 412;
+            run(600);
+            shot("menu_13_rete_collegata");
+        }
         if (p < kN - 1) tap(252, 16); // ">"
     }
     tap(298, 16);                     // X: back to Home
     shot("home_after_menu");
+
+    {   // VIA with a planned return
+        const Snapshot keep = g_snap;
+        g_snap.mode = tmc::Mode::Away;
+        g_snap.st.sp = 7.0;
+        g_snap.st.valve_open = false;
+        g_snap.st.next_action_s = UINT32_MAX;
+        g_snap.ret.at = g_snap.unix_time + 11 * 86400;
+        run(600);
+        shot("home_via_ritorno");
+        g_snap = keep;
+        run(600);
+    }
 
     // bench simulation running: purple banner on Home
     fakeSim();

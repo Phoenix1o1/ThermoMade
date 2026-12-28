@@ -8,7 +8,8 @@ tm_logs.py -- turn the TermoMade base station's SD-card logs into answers.
     python3 tm_logs.py compare <logdir> [--a-days ... --b-days ...] [--outdoor weather.csv]
 
 <logdir> is a copy of the card's /log folder: YYYY-MM-DD.csv (one line per minute),
-notime.csv (lines written before the clock was set) and events.csv. The format is defined by
+nt-<boot>.csv (lines written before the clock was set; notime.csv until base fw 0.10) and
+ev-YYYY-MM-DD.csv (events.csv until 0.10). The format is defined by
 firmware/src/base/logger.cpp. Columns are read by header name, so new columns do not break the
 tool. Malformed lines are skipped and counted, never fatal.
 
@@ -97,12 +98,15 @@ def parse_samples(path, dated=True):
     t = Table(name=os.path.basename(path))
     cols = list(SAMPLE_COLS)
     rows, local = [], []
+    names = []
     for ln in _read_lines(path):
         if not ln:
             continue
         if ln.startswith("unix,"):                    # header (also when repeated inside the file)
-            if not rows:
-                cols = [c.strip() for c in ln.split(",")]
+            cols = [c.strip() for c in ln.split(",")]   # a firmware update during the day may add columns
+            names += [c for c in cols if c != "local" and c not in names]
+            continue
+        if ln.startswith("#"):                        # "#anchor,boot,unix,uptime" in nt-<boot>.csv
             continue
         t.lines += 1
         f = ln.split(",")
@@ -136,7 +140,7 @@ def parse_samples(path, dated=True):
             continue
         rows.append(vals)
         local.append(loc)
-    names = [c for c in cols if c != "local"]
+    names = names or [c for c in cols if c != "local"]
     t.c = {k: np.array([r.get(k, math.nan) for r in rows], dtype=float) for k in names}
     t.local = local
     return t
@@ -192,12 +196,16 @@ class Logs:
             m = DAY_FILE.match(fn)
             if m:
                 self.days[m.group(1)] = parse_samples(p)
-            elif fn == "notime.csv":
-                self.notime = parse_samples(p, dated=False)
-            elif fn == "events.csv":
-                self.events, self.events_bad = parse_events(p)
+            elif fn == "notime.csv" or re.match(r"^nt-\d+\.csv$", fn):          # nt-<boot>.csv since base fw 0.11
+                t = parse_samples(p, dated=False)
+                self.notime = concat([self.notime, t]) if len(self.notime) else t
+            elif fn in ("events.csv", "events-old.csv") or re.match(r"^ev-.*\.csv$", fn):   # ev-<date>.csv since 0.11
+                ev, bad = parse_events(p)
+                self.events += ev
+                self.events_bad += bad
             else:
                 self.other.append(fn)
+        self.events.sort(key=lambda e: e["unix"] if e["unix"] else 0)   # stable: lines of one second keep their order
 
     def dates(self):
         return sorted(self.days)

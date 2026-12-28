@@ -932,6 +932,38 @@ static void test_controller_clock_back_keeps_counters() {
     TEST_ASSERT_TRUE(r.c.status().billed_today_s >= billed);
 }
 
+// Planned return: from VIA in a cold house, pulses only until the setpoint is reached, whatever the
+// profile; any choice of the user ends the limit.
+static void test_controller_start_return() {
+    Rig r;
+    r.p.recovery_arrival = Recovery::Fast;
+    r.c.begin(0, r.p, WeekSchedule::makeDefault(), PersistentState{}, Mode::Away);
+    for (int k = 0; k < 600; ++k) r.step(9.0);
+    r.c.startReturn();
+    TEST_ASSERT_TRUE(r.c.mode() == Mode::Auto);
+    uint32_t streak = 0, longest = 0;
+    for (int k = 0; k < 6 * 3600; ++k) {
+        streak = r.step(9.0) ? streak + 1 : 0;
+        if (streak > longest) longest = streak;
+    }
+    TEST_ASSERT_TRUE(r.c.returning());
+    TEST_ASSERT_UINT32_WITHIN(35, r.p.on_min_s, longest);   // never a long opening
+    r.c.adjustSetpoint(0.5);                                // the setpoint may change, the limit stays
+    TEST_ASSERT_TRUE(r.c.returning());
+    for (int k = 0; k < 1800; ++k) r.step(20.5);            // warm: normal control again
+    TEST_ASSERT_FALSE(r.c.returning());
+    for (int how = 0; how < 3; ++how) {
+        r.c.setMode(Mode::Away);
+        r.c.startReturn();
+        TEST_ASSERT_TRUE(r.c.returning());
+        if (how == 0) r.c.setMode(Mode::Comfort);
+        if (how == 1) r.c.startBoost(30);
+        if (how == 2) r.c.arrive();
+        TEST_ASSERT_FALSE(r.c.returning());
+        r.c.stopBoost();
+    }
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_modulator_table);
@@ -982,5 +1014,6 @@ int main(int, char**) {
     RUN_TEST(test_fsm_lowered_minimums_apply_next_cycle);
     RUN_TEST(test_fusion_stuck_room_does_not_drag_offset);
     RUN_TEST(test_u_zero_and_limp_cap);
+    RUN_TEST(test_controller_start_return);
     return UNITY_END();
 }

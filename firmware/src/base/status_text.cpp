@@ -1,6 +1,7 @@
 #include "status_text.h"
 #include <cstdarg>
 #include <cstdio>
+#include <ctime>
 
 namespace {
 void put(TextLine* o, Tone t, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
@@ -20,6 +21,14 @@ void fmtMmSs(char* out, size_t n, uint32_t s) {
         return;
     }
     snprintf(out, n, "%lu:%02lu", static_cast<unsigned long>(s / 60u), static_cast<unsigned long>(s % 60u));
+}
+
+void fmtReturn(char* out, size_t n, uint32_t unix_utc) {
+    static const char* const kDay[] = {"dom", "lun", "mar", "mer", "gio", "ven", "sab"};
+    const time_t t = static_cast<time_t>(unix_utc);
+    struct tm lt;
+    localtime_r(&t, &lt);
+    snprintf(out, n, "%s %d/%d ore %02d:%02d", kDay[lt.tm_wday], lt.tm_mday, lt.tm_mon + 1, lt.tm_hour, lt.tm_min);
 }
 
 const char* modeNameIt(tmc::Mode m) {
@@ -75,6 +84,11 @@ void statusLine(const Snapshot& s, TextLine* o) {
         return put(o, Tone::Accent, "Riscaldamento: chiude tra %s", t);
     }
     if (st.next_action_s == UINT32_MAX) {
+        if (s.mode == tmc::Mode::Away && s.ret.at) {
+            char d[24];
+            fmtReturn(d, sizeof d, s.ret.at);
+            return put(o, Tone::Dim, "VIA fino a %s", d);
+        }
         if (s.mode == tmc::Mode::Away) return put(o, Tone::Dim, "VIA: premi ARRIVO quando torni");
         return put(o, Tone::Dim, "Nessuna richiesta di calore");
     }
@@ -111,4 +125,5 @@ void infoLine(const Snapshot& s, TextLine* o) {
         default: break;
     }
     if (!s.sd_ok) return put(o, Tone::Advice, "Scheda SD assente: niente registro");
+    if (s.ret.started) return put(o, Tone::Advice, "Scaldo per il tuo ritorno, piano piano");
 }

@@ -137,6 +137,54 @@ try:
         pg.click("#rl4")
         pg.click("#ask >> text=Sì")
         pg.wait_for_timeout(800)
+        # planned return
+        pg.click("summary:has-text('Ritorno programmato')")
+        pg.wait_for_timeout(300)
+        assert pg.input_value("#retat").endswith("18:00"), pg.input_value("#retat")
+        assert pg.input_value("#retlead") == "18"
+        pg.fill("#retat", "2020-01-01T10:00")
+        pg.click("text=VIA fino a questa data")
+        assert "futura" in pg.inner_text("#toast")
+        day = time.strftime("%Y-%m-%dT18:00", time.localtime(time.time() + 5 * 86400))
+        pg.fill("#retat", day)
+        pg.click("text=VIA fino a questa data")
+        pg.wait_for_timeout(2600)
+        assert pg.inner_text("#rettxt").startswith("Ritorno: "), pg.inner_text("#rettxt")
+        if shots:
+            pg.evaluate("document.getElementById('cfg').open=false;scrollTo(0,500)")
+            pg.wait_for_timeout(1500)
+            pg.screenshot(path=os.path.join(shots, "web_return.png"))
+            pg.evaluate("document.getElementById('cfg').open=true")
+        pg.click("#retoff")
+        pg.wait_for_timeout(2600)
+        assert "Nessun" in pg.inner_text("#rettxt") and pg.is_disabled("#retoff")
+        # network settings
+        pg.click("summary:has-text('Rete (Internet)')")
+        pg.wait_for_timeout(500)
+        assert pg.inner_text("#nettxt") == "Spenta"
+        pg.fill("#wssid", "Ripetitore 4G")
+        pg.fill("#wpass", "corta")
+        pg.click("text=Salva Wi-Fi")
+        pg.wait_for_timeout(300)
+        assert "8 a 63" in pg.inner_text("#toast"), pg.inner_text("#toast")
+        pg.fill("#wpass", "lunga abbastanza&+")
+        pg.click("text=Salva Wi-Fi")
+        pg.wait_for_timeout(1100)
+        assert pg.input_value("#wssid") == "Ripetitore 4G" and pg.input_value("#wpass") == ""   # never shown again
+        pem = "host = casa.example.org\nuser = base\npass = a+b=c&d\n-----BEGIN CERTIFICATE-----\nMII+/=\n-----END CERTIFICATE-----\n"
+        pg.fill("#vtext", pem)
+        pg.click("text=Salva server")
+        pg.wait_for_timeout(1100)
+        assert pg.input_value("#vhost") == "casa.example.org" and pg.input_value("#vtext") == ""
+        pg.click("#neton")
+        pg.wait_for_timeout(2800)
+        assert "Collegata" in pg.inner_text("#nettxt") and pg.inner_text("#neton") == "Spegni rete"
+        if shots:
+            pg.locator("#net").screenshot(path=os.path.join(shots, "web_net.png"))
+        pg.fill("#vhost", "nuovo.example.org")
+        pg.click("text=Cambia indirizzo")
+        pg.wait_for_timeout(1100)
+        assert "nuovo.example.org:8883" in pg.inner_text("#netinfo")
         if shots:   # Impostazioni with only "File e aggiornamenti" open, toast gone
             pg.evaluate("[].forEach.call(document.querySelectorAll('#cfg details'),d=>{d.open=d.id=='files'})")
             pg.wait_for_timeout(3600)
@@ -150,6 +198,9 @@ try:
             assert want in sent, f"missing request {want}; got {sent}"
         rl = [q for p_, q in log if q.get("c") == "reset_learning"]
         assert len(rl) == 1 and rl[0]["v"] == "4", rl   # "No" in the confirm box sent nothing
+        nets = [q for p_, q in log if p_ == "/api/net"]
+        assert [q["a"] for q in nets] == ["wifi", "wifi", "vps", "on", "host"], nets
+        assert nets[1]["pass"] == "lunga abbastanza&+" and nets[2]["text"].replace("\r", "") == pem, nets
         led = next(q for p_, q in log if q.get("c") == "led")
         assert led["br"] == "90" and "v" not in led, led
         # lost connection: banner after two failed polls

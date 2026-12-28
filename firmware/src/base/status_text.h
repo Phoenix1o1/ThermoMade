@@ -25,6 +25,8 @@ struct TextLine {
 };
 
 void fmtMmSs(char* out, size_t n, uint32_t s);   // "m:ss", "--:--" for UINT32_MAX
+// "ven 9/1 ore 18:00" (local time), for the planned return.
+void fmtReturn(char* out, size_t n, uint32_t unix_utc);
 const char* modeNameIt(tmc::Mode m);              // AUTO GIORNO NOTTE VIA SPENTO
 void statusLine(const Snapshot& s, TextLine* out);
 void infoLine(const Snapshot& s, TextLine* out);

@@ -28,6 +28,10 @@ struct NodeInfo {
 bool begin(uint8_t net_id, uint8_t channel, const char* ssid, const char* pass);
 void startTask();                 // radio task on core 0
 void setTxPower(uint8_t quarter_dbm);   // Wi-Fi/ESP-NOW transmit power, 8..78 (2..19.5 dBm)
+// The Wi-Fi channel in use. It must be right: a searching node is told this number (HelloAck).
+void setChannel(uint8_t ch);
+uint8_t channel();
+uint32_t anyNodeAgeMs();          // ms since the last frame of any node, UINT32_MAX = never
 void openPairing();               // 60 s window
 bool pairingOpen();
 void forgetAll();                 // done by the radio task within 0.5 s

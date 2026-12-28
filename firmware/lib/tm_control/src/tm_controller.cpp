@@ -38,6 +38,7 @@ void Controller::begin(uint32_t now_ms, const ControlParams& params, const WeekS
     recovering_ = false;
     last_open_total_ms_ = 0;   // the FSM counters restart at 0 in fsm_.begin(): no wrapped deltas
     last_opens_total_ = 0;
+    returning_ = false;
     limp_level_ = -1.0;        // the manual LIMP level is never kept across a restart
     pushEvent(EventType::Boot, static_cast<uint8_t>(mode_));
 }
@@ -62,6 +63,7 @@ void Controller::setMode(Mode m) {
     if (static_cast<uint8_t>(m) > 4 || m == mode_) return;
     prev_mode_ = mode_;
     mode_ = m;
+    returning_ = false;
     override_active_ = false;
     if (m == Mode::Off || m == Mode::Away) boost_ = false;   // leaving / switching off ends a boost
     if (arrival_ && m != Mode::Auto) {   // any other mode choice cancels the forced start
@@ -99,6 +101,7 @@ void Controller::startBoost(uint16_t minutes) {
     if (minutes == 0) { stopBoost(); return; }
     if (minutes > 240) minutes = 240;
     boost_ = true;
+    returning_ = false;
     boost_until_ms_ = uptime_ms_ + static_cast<uint64_t>(minutes) * 60000u;
 }
 
@@ -113,9 +116,15 @@ void Controller::stopBoost() {
 void Controller::arrive() {
     if (mode_ != Mode::Auto) setMode(Mode::Auto);   // from AWAY/OFF: pending cause = Arrival
     else pending_cause_ = Cause::Arrival;
+    returning_ = false;
     if (p_.arrival_force_min == 0) return;
     arrival_ = true;
     arrival_started_ = false;   // the forced time is counted from the next update
+}
+
+void Controller::startReturn() {
+    if (mode_ != Mode::Auto) setMode(Mode::Auto);
+    returning_ = true;
 }
 
 Controller::Resolved Controller::resolve(const WallTime& wall) {
@@ -216,6 +225,11 @@ bool Controller::update(const ControllerInputs& in) {
     if (recovering_ && recovery_ != Recovery::Fast) {
         const bool far = have_t && r.sp - T > p_.recovery_wide_c;
         if (recovery_ == Recovery::Efficient || !far) u_max = crossoverDuty(p_);   // pulses only
+    }
+
+    if (returning_) {
+        if (have_t && r.sp - T <= p_.recovery_done_c) returning_ = false;
+        else u_max = crossoverDuty(p_);
     }
 
     swapBand(r.sp);

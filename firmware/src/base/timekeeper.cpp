@@ -33,7 +33,7 @@ void begin() {
     const bool soft = rr == ESP_RST_SW || rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT ||
                       rr == ESP_RST_WDT;
     const uint32_t t = static_cast<uint32_t>(time(nullptr));
-    if (soft && g_rtc_magic == kRtcMagic && tmu::plausibleUnix(t) && g_rtc_src >= 1 && g_rtc_src <= 3) {
+    if (soft && g_rtc_magic == kRtcMagic && tmu::plausibleUnix(t) && g_rtc_src >= 1 && g_rtc_src <= 4) {
         g_valid = true;
         g_src = static_cast<TimeSrc>(g_rtc_src);
         g_set_unix = g_rtc_set_unix;
@@ -55,13 +55,17 @@ bool offer(TimeSrc src, uint32_t unix_utc) {
 
 bool offerLocked(TimeSrc src, uint32_t unix_utc) {
     const uint32_t cur = static_cast<uint32_t>(time(nullptr));
+    if (g_valid && src == TimeSrc::Ntp && g_src == TimeSrc::Ntp && unix_utc + 2 >= cur && unix_utc <= cur + 2) {
+        g_set_unix = g_rtc_set_unix = unix_utc;   // confirmed: the 24 h of trust start again
+        return false;
+    }
     bool apply = false;
     if (!g_valid) apply = true;
     else if (timeRank(src) > timeRank(g_src)) apply = true;
     else if (src == g_src) apply = (unix_utc > cur + 2) || (unix_utc + 2 < cur);
     else apply = cur > g_set_unix + 86400u;   // worse source only if the better one is > 24 h old
     if (!apply) return false;
-    if (src != TimeSrc::Manual && g_valid) {
+    if (src != TimeSrc::Manual && src != TimeSrc::Ntp && g_valid) {
         const int64_t diff = static_cast<int64_t>(unix_utc) - cur;
         if (diff >= -2 && diff <= 2) return false;   // already in agreement
     }

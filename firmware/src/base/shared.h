@@ -10,6 +10,7 @@
 #include "radio_base.h"
 #include "settings.h"
 #include "tm_controller.h"
+#include "tm_return.h"
 
 // ---- requests to the control task (UI / CLI / radio / web later) ----
 enum class ReqType : uint8_t {
@@ -33,6 +34,9 @@ enum class ReqType : uint8_t {
     ResumeWindow,    // "window closed": end an open-window pause now
     SetLed,          // v[0] enabled, v[1] bright, v[2] period ms, v[3] pulse ms, v[4] idle, v[5] night dim (<0: keep)
     SetPower,        // v[0] eco CPU 0/1, v[1] Wi-Fi power quarter-dBm 8..78 (<0: keep)
+    SetReturn,       // planned return (tm_return.h): u = unix time, i = lead hours (0: keep), d = 1: also go to VIA
+    CancelReturn,
+    SetApChannel,    // i = Wi-Fi channel now in use: the access point starts there next time
 };
 enum class SimCmd : int32_t { Stop = 0, StartReal, StartSynthetic, AmbientReal, AmbientSynthetic, Offset };
 struct Request {
@@ -41,6 +45,7 @@ struct Request {
     uint32_t u = 0;
     double d = 0.0;
     int16_t v[8] = {};
+    bool remote = false;    // from the VPS (net.cpp); everything else is somebody in the house
 };
 
 // ---- samples from the radio task ----
@@ -54,19 +59,21 @@ struct RoomSample {
 // ---- time ----
 // SdBackup = last time saved on the SD card before a power cut: behind by the length of the cut,
 // used only until a real source answers. Values are stored (RTC memory): don't renumber.
-enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2, SdBackup = 3 };
-// Trust order: None < SdBackup < NodeRtc < Manual (phone / CLI).
+enum class TimeSrc : uint8_t { None = 0, NodeRtc = 1, Manual = 2, SdBackup = 3, Ntp = 4 };
+// Trust order: None < SdBackup < NodeRtc < Manual (phone / CLI) < Ntp (internet).
 inline uint8_t timeRank(TimeSrc s) {
     switch (s) {
         case TimeSrc::SdBackup: return 1;
         case TimeSrc::NodeRtc: return 2;
         case TimeSrc::Manual: return 3;
+        case TimeSrc::Ntp: return 4;
         default: return 0;
     }
 }
 inline const char* timeSrcName(TimeSrc s, bool italian) {
     switch (s) {
         case TimeSrc::Manual: return italian ? "manuale" : "manual/phone";
+        case TimeSrc::Ntp: return "internet";
         case TimeSrc::NodeRtc: return italian ? "RTC nodo" : "node RTC";
         case TimeSrc::SdBackup: return italian ? "da SD, circa" : "SD card, approximate";
         default: return "-";
@@ -114,6 +121,8 @@ struct Snapshot {
     radio_base::NodeInfo node;    // room node health (battery, sensor errors, firmware)
     float chip_c = 0.0f;          // ESP32 die temperature (enclosure heat indicator)
     uint16_t cpu_mhz = 0;
+    tmc::ReturnPlan ret;          // planned return, at = 0: none
+    uint32_t boot = 0;            // boot number of the base (log lines, remote)
 };
 
 namespace shared {
@@ -123,6 +132,9 @@ bool postRoomSample(const RoomSample& s);      // radio task (never waits)
 QueueHandle_t requestQueue();
 QueueHandle_t sampleQueue();
 uint32_t requestsDropped();
+// Unix time of the last change made by hand (screen, console, web page); 0 = none since boot.
+uint32_t lastLocalChange();
+void noteLocalChange(uint32_t unix_utc);       // control task
 // Weekly schedule mailbox: the last posted schedule wins.
 void postSchedule(const tmc::WeekSchedule& w);
 bool takeSchedule(tmc::WeekSchedule* w);       // control task

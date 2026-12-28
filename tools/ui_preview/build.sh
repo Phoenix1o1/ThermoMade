@@ -21,8 +21,8 @@ case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) extra+=(-D _POSIX_THREAD_SAFE_FUNCTI
 mkdir -p "$out"
 tmp="$(mktemp -d)"
 "$cxx" -std=gnu++17 -O1 -Wall -Wno-unused-parameter -Wno-unused-variable \
-    -D TM_RELAY_ACTIVE_HIGH=1 -D TM_LCD_ST7789=1 ${extra[@]+"${extra[@]}"} \
-    -I "$here/fake" -I "$lgfx" -I "$fw/src/base" -I "$fw/lib/tm_control/src" -I "$fw/lib/tm_util/src" -I "$fw/lib/tm_protocol/src" \
+    -D TM_RELAY_ACTIVE_HIGH=1 -D TM_LCD_ST7789=1 -D TM_NATIVE_PREVIEW=1 ${extra[@]+"${extra[@]}"} \
+    -I "$here/fake" -I "$lgfx" -I "$fw/src/base" -I "$fw/lib/tm_control/src" -I "$fw/lib/tm_util/src" -I "$fw/lib/tm_protocol/src" -I "$fw/lib/tm_sync/src" \
     "$here/preview_main.cpp" "$here/fake_env.cpp" "$here/fake_lgfx.cpp" \
     "$fw/src/base/ui.cpp" "$fw/src/base/ui_menu.cpp" "$fw/src/base/history.cpp" "$fw/src/base/status_text.cpp" \
     "$fw"/lib/tm_control/src/*.cpp \

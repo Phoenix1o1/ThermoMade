@@ -29,13 +29,41 @@ ST = dict(t=19.6, t_room=19.55, rh=41.0, t_base=19.64, offset=1.38, sp=20.0, u=0
           held=False, window=False, window_left_s=0, limp_profile=False, profile_slots=31,
           node_info=dict(fw="0.4", bat_mv=3890, bat_pct=72, low_bat=False, sensor_err=False, err_streak=0, err_total=3, rtc=True),
           chip_c=47.5, cpu_mhz=240, led=dict(en=1, br=40, per=4000, pul=60, idle=1, dim=1, state="heating"),
-          eco_cpu=1, tx_dbm=8.5, fw="0.10", uptime_s=11520, reset="power-on",
+          eco_cpu=1, tx_dbm=8.5, ret_at=0, ret_on=False, ret_lead=18, net="off", fw="0.11", uptime_s=11520, reset="power-on",
           _ota_until=0.0, _window_until=0.0, _starting=0)
 PARAMS = [dict(name="sp_comfort", label="Temperatura giorno", value=20, unit="C", step=0.5, kind=0),
           dict(name="kp", label="Reattivita (per grado)", value=0.6, unit="1/C", step=0.05, kind=0),
           dict(name="arrival_force_min", label="ARRIVO: minuti a tutta", value=60, unit="min", step=15, kind=0),
           dict(name="recovery_arrival", label="Risalita dopo ARRIVO", value=2, unit="0=ECO 1=VELOCE 2=BILANCIATA", step=1, kind=1)]
+NET = dict(state="off", txt="Spenta", err="", ssid="", host="", dev="termomade", en=False, ready=False, port=8883, rssi=0, ch=1,
+           online_s=0, retry_s=0, sent_kb=0, w0="", w1="", w2="", heap=142000, heap_min=118000, heap_big=96000)
 LOG = []
+
+
+def net_set(q):
+    a = q.get("a")
+    if a in ("on", "off"):
+        NET["en"] = a == "on"
+    elif a == "wifi":
+        if q.get("pass") and not 8 <= len(q["pass"]) <= 63:
+            return False, "password: 8 to 63 characters"
+        NET["w" + q["slot"]] = q.get("ssid", "")
+    elif a == "vps":
+        if "BEGIN CERTIFICATE" not in q.get("text", ""):
+            return False, "certificate missing"
+        NET.update(host=re.search(r"host\s*=\s*(\S+)", q["text"]).group(1), ready=True)
+    elif a == "host":
+        if not re.fullmatch(r"[A-Za-z0-9.-]+", q.get("host", "")):
+            return False, "bad address"
+        NET.update(host=q["host"], port=int(q["port"]))
+    else:
+        return False, "bad request"
+    up = NET["en"] and NET["w0"] and NET["ready"]
+    NET.update(state="online" if up else "no_wifi_configured" if NET["en"] else "off", ssid=NET["w0"] if up else "",
+               rssi=-71 if up else 0, txt="Collegata al server" if up else "Manca il Wi-Fi: pagina 192.168.4.1" if NET["en"] else "Spenta",
+               sent_kb=412 if up else 0)
+    ST["net"] = NET["state"]
+    return True, "saved"
 
 
 def mmss(s):
@@ -151,6 +179,8 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/history":
             h = min(48.0, max(1.0, float(q.get("h", "6"))))
             return self.js(history(h))
+        if u.path == "/api/net":
+            return self.js(NET)
         if u.path == "/api/params":
             return self.js(PARAMS)
         if u.path == "/api/files":
@@ -203,7 +233,9 @@ class H(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(body.decode()).items()}
         LOG.append([u.path, q])
         ok, msg = True, "queued"
-        if u.path == "/api/set":
+        if u.path == "/api/net":
+            ok, msg = net_set(q)
+        elif u.path == "/api/set":
             p = next((p for p in PARAMS if p["name"] == q.get("name")), None)
             ok = p is not None
             if ok:
@@ -255,6 +287,12 @@ class H(BaseHTTPRequestHandler):
                     ST["profile_slots"] = 0
             elif c == "arrive":
                 ST.update(mode=0, sp=20.0, arrival=True, arrival_left_s=3600, valve=True, next_s=-1, heating=True)
+            elif c == "return":
+                ok = v > time.time()
+                if ok:
+                    ST.update(ret_at=int(v), ret_lead=int(float(q.get("v2", 18))), mode=3, sp=7.0)
+            elif c == "return_off":
+                ST.update(ret_at=0, ret_on=False)
             elif c == "boost":
                 ST.update(boost=True, boost_left_s=int(v) * 60)
             elif c == "stop":

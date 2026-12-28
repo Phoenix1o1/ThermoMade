@@ -199,9 +199,85 @@ bool loadProfile(tmc::DayProfile::Data* d) { return loadBlob("prof", tmc::DayPro
 
 bool saveProfile(const tmc::DayProfile::Data& d) { return saveBlob("prof", tmc::DayProfile::kVersion, d); }
 
+uint32_t nextBoot() {
+    Preferences pr;
+    if (!pr.begin(kNs, false)) return 0;
+    const uint32_t n = pr.getUInt("boot", 0) + 1u;
+    pr.putUInt("boot", n);
+    pr.end();
+    return n;
+}
+
+bool loadReturn(tmc::ReturnPlan* p) { return loadBlob("ret", 1, p); }
+bool saveReturn(const tmc::ReturnPlan& p) { return saveBlob("ret", 1, p); }
+
+namespace {
+constexpr const char* kNetNs = "tmnet";
+void getStr(Preferences& pr, const char* key, char* out, size_t cap) {
+    if (pr.isKey(key) && pr.getString(key, out, cap) == 0) out[0] = 0;
+}
+void putStr(Preferences& pr, const char* key, const char* v) {
+    if (!*v) { if (pr.isKey(key)) pr.remove(key); return; }
+    if (!pr.isKey(key) || pr.getString(key) != v) pr.putString(key, v);
+}
+}  // namespace
+
+tmy::NetCfg loadNet() {
+    tmy::NetCfg c;
+    Preferences pr;
+    if (!pr.begin(kNetNs, true)) return c;   // never configured
+    c.enabled = pr.getUChar("en", 0) ? 1 : 0;
+    c.tx_qdbm = pr.getUChar("tx", c.tx_qdbm);
+    c.port = pr.getUShort("port", c.port);
+    getStr(pr, "dev", c.device, sizeof c.device);
+    getStr(pr, "host", c.host, sizeof c.host);
+    getStr(pr, "user", c.user, sizeof c.user);
+    getStr(pr, "pass", c.pass, sizeof c.pass);
+    getStr(pr, "ca", c.ca, sizeof c.ca);
+    for (int i = 0; i < tmy::kNets; ++i) {
+        const char ks[] = {'s', static_cast<char>('0' + i), 0}, kp[] = {'p', static_cast<char>('0' + i), 0};
+        getStr(pr, ks, c.net[i].ssid, sizeof c.net[i].ssid);
+        getStr(pr, kp, c.net[i].pass, sizeof c.net[i].pass);
+    }
+    pr.end();
+    if (!tmy::deviceOk(c.device)) strcpy(c.device, "termomade");
+    if (c.tx_qdbm < 8 || c.tx_qdbm > 78) c.tx_qdbm = 68;
+    if (c.port == 0) c.port = 8883;
+    return c;
+}
+
+bool saveNet(const tmy::NetCfg& c) {
+    Preferences pr;
+    if (!pr.begin(kNetNs, false)) return false;
+    putByte(pr, "en", c.enabled);
+    putByte(pr, "tx", c.tx_qdbm);
+    if (pr.getUShort("port", 0) != c.port) pr.putUShort("port", c.port);
+    putStr(pr, "dev", c.device);
+    putStr(pr, "host", c.host);
+    putStr(pr, "user", c.user);
+    putStr(pr, "pass", c.pass);
+    putStr(pr, "ca", c.ca);
+    for (int i = 0; i < tmy::kNets; ++i) {
+        const char ks[] = {'s', static_cast<char>('0' + i), 0}, kp[] = {'p', static_cast<char>('0' + i), 0};
+        putStr(pr, ks, c.net[i].ssid);
+        putStr(pr, kp, c.net[i].pass);
+    }
+    const bool ok = !c.ca[0] || pr.isKey("ca");   // the largest item: missing = the storage is full
+    pr.end();
+    return ok;
+}
+
+bool loadGate(tmy::GateState* g) { return loadBlob("gate", 1, g); }
+bool saveGate(const tmy::GateState& g) { return saveBlob("gate", 1, g); }
+
 void factoryReset() {
     Preferences pr;
     pr.begin(kNs, false);
+    const uint32_t boot = pr.getUInt("boot", 0);   // log lines are identified by it: never start again at 1
+    pr.clear();
+    pr.putUInt("boot", boot);
+    pr.end();
+    pr.begin(kNetNs, false);
     pr.clear();
     pr.end();
     pr.begin("tmnodes", false);

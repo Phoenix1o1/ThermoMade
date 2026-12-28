@@ -8,8 +8,10 @@
 #include "light.h"
 #include "led.h"
 #include "logger.h"
+#include "net.h"
 #include "param_table.h"
 #include "radio_base.h"
+#include "status_text.h"
 #include "tm_deadline.h"
 #include "tm_protocol.h"
 #include "tm_util.h"
@@ -29,9 +31,10 @@ constexpr uint16_t kBtnOn = 0x04B3;
 constexpr uint16_t kAlarm = 0xC000;
 constexpr uint16_t kHead = 0x18E3;
 
-enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kLed, kAdvanced, kSim, kSystem, kMaint, kPages };
+enum Page : uint8_t { kStatus, kTime, kTemps, kSched, kSensors, kScreen, kLed, kAdvanced, kSim, kSystem, kMaint, kReturn, kNet, kPages };
 const char* const kTitles[kPages] = {"STATO",    "DATA E ORA", "TEMPERATURE", "ORARIO",  "SENSORI",     "SCHERMO",
-                                     "LED E RISPARMIO", "AVANZATE", "SIMULAZIONE", "SISTEMA", "MANUTENZIONE"};
+                                     "LED E RISPARMIO", "AVANZATE", "SIMULAZIONE", "SISTEMA", "MANUTENZIONE",
+                                     "RITORNO", "RETE"};
 
 enum class Kind : uint8_t { Empty, Text, Adjust, Buttons, Big };
 
@@ -72,6 +75,7 @@ tmu::Deadline g_note_until;
 Page g_note_page = kStatus;
 
 struct TimeEdit { int Y = 2026, M = 1, D = 1, h = 12, m = 0, sel = 0; } g_te;
+struct ReturnEdit { int Y = 2026, M = 1, D = 1, h = 18, sel = 0; } g_re;   // planned return: day and hour
 struct SchedEdit { int day = 390, night = 1350; bool uniform = true; bool touched = false; } g_se;
 // ORARIO: the posted week, until the snapshot shows it (else "NON salvato"); leaving with unsaved edits asks twice
 tmc::WeekSchedule g_sched_sent;
@@ -292,6 +296,20 @@ void enterPage(const Snapshot& s) {
             g_te.m = 0;
         }
         g_te.sel = 3;   // hours: the field you usually fix
+    } else if (g_page == kReturn) {
+        // start from the stored return, else next Friday 18:00
+        time_t t = static_cast<time_t>(s.ret.at ? s.ret.at : s.time_valid ? s.unix_time : 1798761600u);
+        struct tm lt = {};
+        localtime_r(&t, &lt);
+        if (!s.ret.at) {
+            lt.tm_mday += (5 - lt.tm_wday + 7) % 7 ? (5 - lt.tm_wday + 7) % 7 : 7;
+            lt.tm_hour = 18;
+            lt.tm_min = lt.tm_sec = 0;
+            lt.tm_isdst = -1;
+            t = mktime(&lt);
+            localtime_r(&t, &lt);
+        }
+        g_re = ReturnEdit{lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, 0};
     } else if (g_page == kSched) {
         // read the comfort / night start of Monday; check that one simple rule describes the week
         const tmc::WeekSchedule& w = s.cfg.schedule;
@@ -681,6 +699,71 @@ void buildMaint(const Snapshot& s, Row* r) {
     buttons(r[4], confirmLabel(4, 0, "AZZERA TUTTO (FABBRICA)"), "", confirmHot(4, 0));
 }
 
+time_t returnTime() {
+    struct tm lt = {};
+    lt.tm_year = g_re.Y - 1900;
+    lt.tm_mon = g_re.M - 1;
+    lt.tm_mday = g_re.D;
+    lt.tm_hour = g_re.h;
+    lt.tm_isdst = -1;
+    return mktime(&lt);
+}
+
+// Planned return: the house stays on VIA and starts warming up in time, also without internet.
+void buildReturn(const Snapshot& s, Row* r) {
+    char d[24];
+    r[0].kind = Kind::Text;
+    const char* n = noteFor(kReturn);
+    if (!s.time_valid) {
+        snprintf(r[0].a, sizeof r[0].a, "Prima imposta DATA E ORA");
+        r[0].col = kAccent;
+    } else if (s.ret.at) {
+        fmtReturn(d, sizeof d, s.ret.at);
+        snprintf(r[0].a, sizeof r[0].a, "Ritorno: %s", d);
+        r[0].col = kAccent;
+    } else {
+        snprintf(r[0].a, sizeof r[0].a, "Nessun ritorno programmato");
+    }
+    if (n) snprintf(r[0].b, sizeof r[0].b, "%s", n);
+    else if (s.ret.started) snprintf(r[0].b, sizeof r[0].b, "Sto gia scaldando per il ritorno");
+    else snprintf(r[0].b, sizeof r[0].b, "Resta su VIA, scalda da %u ore prima", s.ret.lead_h);
+    r[1].kind = Kind::Big;
+    static const char* const kDay[] = {"dom", "lun", "mar", "mer", "gio", "ven", "sab"};
+    const time_t t = returnTime();
+    struct tm lt = {};
+    localtime_r(&t, &lt);
+    snprintf(r[1].a, sizeof r[1].a, "%s %02d/%02d  %02d:00", kDay[lt.tm_wday], g_re.D, g_re.M, g_re.h);
+    r[1].sel0 = g_re.sel ? 11 : 0;
+    r[1].sel1 = g_re.sel ? 13 : 9;
+    buttons(r[2], "GIORNO", "ORA", static_cast<uint8_t>(g_re.sel ? 2 : 1));
+    buttons(r[3], "-", "+");
+    buttons(r[4], "VIA FINO A QUI", s.ret.at ? "ANNULLA RITORNO" : "", 1);
+}
+
+// Remote access: on/off and what is going on; names and passwords only on the web page.
+void buildNet(const Snapshot&, Row* r) {
+    const net::Shown c = net::shown();
+    const net::View v = net::view();
+    r[0].kind = r[1].kind = r[2].kind = r[3].kind = Kind::Text;
+    const char* n = noteFor(kNet);
+    if (n) snprintf(r[0].a, sizeof r[0].a, "%s", n);
+    else net::stateIt(v, r[0].a, sizeof r[0].a);
+    r[0].col = v.state == net::State::Online ? kFg : kAccent;
+    if (v.state == net::State::Online)
+        snprintf(r[0].b, sizeof r[0].b, "da %lu min, registro inviato %lu kB", static_cast<unsigned long>(v.online_s / 60),
+                 static_cast<unsigned long>(v.sent_kb));
+    else snprintf(r[0].b, sizeof r[0].b, "Il termostato funziona anche senza");
+    if (v.ssid[0]) snprintf(r[1].a, sizeof r[1].a, "Wi-Fi %.20s  %d dBm", v.ssid, v.rssi);
+    else snprintf(r[1].a, sizeof r[1].a, "Wi-Fi di casa: %.24s", c.ssid[0][0] ? c.ssid[0] : "non impostato");
+    snprintf(r[1].b, sizeof r[1].b, "canale %u", radio_base::channel());
+    snprintf(r[2].a, sizeof r[2].a, "Server: %.34s", c.host[0] ? c.host : "non impostato");
+    snprintf(r[2].b, sizeof r[2].b, "%.46s", v.last_error);
+    snprintf(r[3].a, sizeof r[3].a, "Nomi e password: dal telefono,");
+    snprintf(r[3].b, sizeof r[3].b, "pagina 192.168.4.1 > Impostazioni > Rete");
+    buttons(r[4], c.enabled && v.state != net::State::Held ? "SPEGNI RETE" : "ACCENDI RETE", "",
+            static_cast<uint8_t>(c.enabled && v.state != net::State::Held ? 0 : 1));
+}
+
 void build(const Snapshot& s, Row* r) {
     switch (g_page) {
         case kStatus: buildStatus(s, r); break;
@@ -694,6 +777,8 @@ void build(const Snapshot& s, Row* r) {
         case kSim: buildSim(s, r); break;
         case kSystem: buildSystem(s, r); break;
         case kMaint: buildMaint(s, r); break;
+        case kReturn: buildReturn(s, r); break;
+        case kNet: buildNet(s, r); break;
         default: break;
     }
 }
@@ -733,7 +818,7 @@ int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 void act(int row, int code, bool repeat, const Snapshot& s) {
     const bool adj = code == kMinus || code == kPlus;
-    if (repeat && !adj && !(g_page == kTime && row == 3)) return;   // only -/+ auto-repeat
+    if (repeat && !adj && !((g_page == kTime || g_page == kReturn) && row == 3)) return;   // only -/+ auto-repeat
     switch (g_page) {
         case kTime:
             if (row == 2) g_te.sel = (g_te.sel + (code == kLeft ? 4 : 1)) % 5;
@@ -882,6 +967,35 @@ void act(int row, int code, bool repeat, const Snapshot& s) {
             if (row == 3 && code == kLeft && confirmTap(3, 0) && post(ReqType::ResetLearning, 3)) note("Appreso azzerato (calore, CYD)");
             if (row == 3 && code == kRight && confirmTap(3, 1) && post(ReqType::ResetLearning, 4)) note("Giornata tipo azzerata");
             if (row == 4 && code == kLeft && confirmTap(4, 0)) post(ReqType::FactoryReset);
+            break;
+        case kReturn:
+            if (row == 2) g_re.sel = code == kRight ? 1 : 0;
+            if (row == 3) {
+                if (g_re.sel) {
+                    g_re.h = wrap(g_re.h + (code == kLeft ? -1 : 1), 0, 23);
+                } else {
+                    g_re.D += code == kLeft ? -1 : 1;   // mktime rolls over months and years
+                    const time_t t = returnTime();
+                    struct tm lt = {};
+                    localtime_r(&t, &lt);
+                    g_re.Y = lt.tm_year + 1900;
+                    g_re.M = lt.tm_mon + 1;
+                    g_re.D = lt.tm_mday;
+                }
+            }
+            if (row == 4 && code == kLeft) {
+                const time_t t = returnTime();
+                if (!s.time_valid) note("Prima imposta DATA E ORA");
+                else if (t <= static_cast<time_t>(s.unix_time)) note("Scegli una data futura");
+                else if (post(ReqType::SetReturn, 0, 1.0, static_cast<uint32_t>(t))) note("Fatto: buon viaggio!");
+            }
+            if (row == 4 && code == kRight && post(ReqType::CancelReturn)) note("Ritorno annullato");
+            break;
+        case kNet:
+            if (row == 4) {
+                const bool on = net::shown().enabled && net::view().state != net::State::Held;
+                note(net::setEnabled(!on) ? (on ? "Rete spenta" : "Rete accesa") : "Non salvato: riprova");
+            }
             break;
         default: break;
     }
@@ -1062,7 +1176,7 @@ bool repeats(int16_t x, int16_t y) {
     const int i = (y - kRowY0) / kRowH;
     if (i < 0 || i >= kRows || !g_shown_valid[i]) return false;
     if (g_shown[i].kind == Kind::Adjust) return x >= kAdjMinusX;
-    return g_page == kTime && i == 3;
+    return (g_page == kTime || g_page == kReturn) && i == 3;
 }
 
 }  // namespace menu

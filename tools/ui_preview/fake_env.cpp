@@ -4,6 +4,7 @@
 #include "led.h"
 #include "light.h"
 #include "logger.h"
+#include "net.h"
 #include "radio_base.h"
 #include "shared.h"
 #include "touch.h"
@@ -40,6 +41,7 @@ bool pairingOpen() { return g_pairing; }
 void forgetAll() {}
 bool sendCommand(uint8_t) { return true; }
 bool commandPending() { return false; }
+uint8_t channel() { return 6; }
 bool roomPaired() { return true; }
 int8_t roomRssi() { return -61; }
 uint32_t roomAgeS() { return 12; }
@@ -52,13 +54,24 @@ uint32_t updateWindowLeftS() { return 0; }
 }  // namespace web
 
 namespace logger {
-void begin() {}
+void begin(uint32_t) {}
 void sample(const Snapshot&) {}
 void event(const tmc::Event&, uint32_t) {}
 void text(const char*, uint32_t) {}
 bool sdOk() { return true; }
 uint32_t dropped() { return 0; }
 }  // namespace logger
+
+net::View g_net;
+net::Shown g_net_cfg;
+namespace net {
+Shown shown() { return g_net_cfg; }
+View view() { return g_net; }
+bool setEnabled(bool on) { g_net_cfg.enabled = on; g_net.state = on ? State::Searching : State::Off; return true; }
+void stateIt(const View& v, char* out, size_t n) {
+    snprintf(out, n, "%s", v.state == State::Online ? "Collegata al server" : v.state == State::Off ? "Spenta" : "Cerco il Wi-Fi di casa");
+}
+}  // namespace net
 
 namespace light {
 void begin() {}

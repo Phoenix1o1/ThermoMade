@@ -9,6 +9,7 @@ Snapshot g_snap;
 tmc::WeekSchedule g_sched_box;
 bool g_sched_pending = false;
 std::atomic<uint32_t> g_dropped{0};
+std::atomic<uint32_t> g_last_local{0};
 }  // namespace
 
 namespace shared {
@@ -55,6 +56,9 @@ void publish(const Snapshot& s) {
         xSemaphoreGive(g_mtx);
     }
 }
+
+uint32_t lastLocalChange() { return g_last_local; }
+void noteLocalChange(uint32_t unix_utc) { g_last_local = unix_utc; }
 
 Snapshot read() {
     Snapshot s;

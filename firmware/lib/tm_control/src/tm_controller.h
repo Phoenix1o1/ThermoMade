@@ -128,6 +128,10 @@ public:
     // early once T >= setpoint - arrival_stop_c. Then normal control with the arrival recovery.
     // OFF_MIN still applies (the FSM never reopens early).
     void arrive();
+    // Planned return (tm_return.h): AUTO from VIA with pulses only until the room first reaches the
+    // setpoint, whatever the heating profile says. Any mode choice, boost or ARRIVO ends the limit.
+    void startReturn();
+    bool returning() const { return returning_; }
     // No valid temperature (LIMP): the user picks the open-loop duty by hand. u < 0 = automatic
     // (learned duty, the default), 0 = valve closed (a user OFF: closes at once), else the share
     // of time open, capped at limp_max. Forgotten when a sensor comes back and at every boot, so
@@ -191,6 +195,7 @@ private:
     uint64_t boost_until_ms_ = 0;
     bool arrival_ = false;
     uint64_t arrival_until_ms_ = 0;
+    bool returning_ = false;
     bool arrival_started_ = false;   // first update after arrive() not yet seen
 
     bool have_last_sp_ = false;

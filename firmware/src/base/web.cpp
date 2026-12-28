@@ -3,6 +3,7 @@
 #include <ESPAsyncWebServer.h>
 #include <SD.h>
 #include <Update.h>
+#include <WiFi.h>
 #include <atomic>
 #include <cmath>
 #include "base_config.h"
@@ -10,6 +11,7 @@
 #include "history.h"
 #include "led.h"
 #include "logger.h"
+#include "net.h"
 #include "param_table.h"
 #include "radio_base.h"
 #include "shared.h"
@@ -142,6 +144,8 @@ void handleStatus(AsyncWebServerRequest* rq) {
         jstr(o, "info_txt", line.txt);
         jstr(o, "info_tone", toneName(line.tone));
     }
+    o->printf("\"ret_at\":%lu,\"ret_on\":%s,\"ret_lead\":%u,\"net\":\"%s\",", static_cast<unsigned long>(s.ret.at),
+              s.ret.started ? "true" : "false", s.ret.lead_h, net::stateName(net::view().state));
     o->printf("\"held\":%s,\"window\":%s,\"window_left_s\":%lu,\"limp_profile\":%s,\"profile_slots\":%d,",
               st.held ? "true" : "false", st.window_open ? "true" : "false", static_cast<unsigned long>(st.window_left_s),
               st.limp_profile ? "true" : "false", st.profile_slots);
@@ -245,6 +249,15 @@ void handleCmd(AsyncWebServerRequest* rq) {
     else if (!strcmp(c, "profile") && hv && v >= 0 && v <= 2)   // the three recovery_* parameters together
         ok = post(ReqType::SetProfile, static_cast<int32_t>(v));
     else if (!strcmp(c, "save")) ok = post(ReqType::SaveNow);
+    else if (!strcmp(c, "return") && hv && v > 0 && v < 4294967295.0) {   // VIA until it is time to warm up; v2 = lead hours
+        double lead = 0;
+        num(arg(rq, "v2"), &lead);
+        const uint32_t now = shared::read().unix_time;
+        if (now == 0 || v <= now || v > static_cast<double>(now) + tmc::ReturnPlanner::kMaxAheadS)
+            return reply(rq, false, "the return must be in the future (and the clock set)");
+        ok = post(ReqType::SetReturn, lead >= 1 && lead <= 48 ? static_cast<int32_t>(lead) : 0, 1.0, static_cast<uint32_t>(v));
+    }
+    else if (!strcmp(c, "return_off")) ok = post(ReqType::CancelReturn);
     else if (!strcmp(c, "window_resume")) ok = post(ReqType::ResumeWindow);
     else if (!strcmp(c, "reset_learning") && hv && v >= 1 && v <= 7) ok = post(ReqType::ResetLearning, static_cast<int32_t>(v));
     else if (!strcmp(c, "led") || !strcmp(c, "power")) {   // each field optional (-1 = unchanged)
@@ -306,6 +319,53 @@ void handleCmd(AsyncWebServerRequest* rq) {
     }
     reply(rq, ok, ok ? "queued" : "bad command or value");
 }
+// GET /api/net: remote access, without any password.
+void handleNet(AsyncWebServerRequest* rq) {
+    const net::Shown c = net::shown();
+    const net::View v = net::view();
+    char it[64];
+    net::stateIt(v, it, sizeof it);
+    AsyncResponseStream* o = rq->beginResponseStream("application/json");
+    o->addHeader("Cache-Control", "no-store");
+    o->print("{");
+    jstr(o, "state", net::stateName(v.state));
+    jstr(o, "txt", it);
+    jstr(o, "err", v.last_error);
+    jstr(o, "ssid", v.ssid);
+    jstr(o, "host", c.host);
+    jstr(o, "dev", c.device);
+    o->printf("\"en\":%s,\"ready\":%s,\"port\":%u,\"rssi\":%d,\"ch\":%u,\"online_s\":%lu,\"retry_s\":%lu,\"sent_kb\":%lu,",
+              c.enabled ? "true" : "false", c.ready ? "true" : "false", c.port, v.rssi, radio_base::channel(),
+              static_cast<unsigned long>(v.online_s), static_cast<unsigned long>(v.retry_s), static_cast<unsigned long>(v.sent_kb));
+    for (int i = 0; i < tmy::kNets; ++i) {
+        const char k[] = {'w', static_cast<char>('0' + i), 0};
+        jstr(o, k, c.ssid[i]);
+    }
+    o->printf("\"heap\":%lu,\"heap_min\":%lu,\"heap_big\":%lu}", static_cast<unsigned long>(ESP.getFreeHeap()),
+              static_cast<unsigned long>(ESP.getMinFreeHeap()), static_cast<unsigned long>(ESP.getMaxAllocHeap()));
+    rq->send(o);
+}
+
+// POST /api/net a=on|off | a=wifi&slot=&ssid=&pass= | a=vps&text=<from tmctl.py> | a=host&host=&port=
+void handleNetSet(AsyncWebServerRequest* rq) {
+    const char* a = arg(rq, "a");
+    char msg[64] = "bad request";
+    bool ok = false;
+    double x = 0;
+    if (!a) return reply(rq, false, msg);
+    if (!strcmp(a, "on") || !strcmp(a, "off")) {
+        ok = net::setEnabled(!strcmp(a, "on"));
+        strcpy(msg, ok ? "saved" : "not saved");
+    } else if (!strcmp(a, "wifi") && num(arg(rq, "slot"), &x) && arg(rq, "ssid")) {
+        ok = net::setWifi(static_cast<int>(x), arg(rq, "ssid"), arg(rq, "pass"), msg, sizeof msg);
+    } else if (!strcmp(a, "vps") && arg(rq, "text")) {
+        ok = net::setBrokerText(arg(rq, "text"), msg, sizeof msg);
+    } else if (!strcmp(a, "host") && arg(rq, "host") && num(arg(rq, "port"), &x) && x >= 1 && x <= 65535) {
+        ok = net::setHost(arg(rq, "host"), static_cast<uint16_t>(x), msg, sizeof msg);
+    }
+    reply(rq, ok, msg);
+}
+
 // Only plain names under the three folders the page works with.
 bool safeSdPath(const char* p) {
     if (!p || (strncmp(p, "/log", 4) && strncmp(p, "/fw", 3) && strncmp(p, "/www", 4))) return false;
@@ -406,24 +466,31 @@ void uploadChunk(AsyncWebServerRequest* rq, String filename, size_t index, uint8
 
 namespace web {
 
+// Only for phones on the thermostat's own Wi-Fi. While the base is also on the house's Wi-Fi the server
+// can be reached from there too, and the page has no PIN (D28). A filter, not a check in the handler:
+// upload handlers run while the body arrives.
+bool ownWifi(AsyncWebServerRequest* rq) { return rq->client()->localIP() == WiFi.softAPIP(); }
+
 void begin() {
     // A page on the SD card (/www/index.html) replaces the built-in one, so the page can be
     // updated without a firmware update; /?builtin=1 always gives the built-in page.
+    g_srv.on("/api/net", HTTP_GET, handleNet).setFilter(ownWifi);
+    g_srv.on("/api/net", HTTP_POST, handleNetSet).setFilter(ownWifi);
     g_srv.on("/", HTTP_GET, [](AsyncWebServerRequest* rq) {
         if (!rq->hasParam("builtin") && logger::sdOk() && SD.exists("/www/index.html")) {
             rq->send(SD, "/www/index.html", "text/html; charset=utf-8");
             return;
         }
         rq->send(200, "text/html; charset=utf-8", kWebPage);
-    });
-    g_srv.on("/api/files", HTTP_GET, handleFiles);
-    g_srv.on("/api/file", HTTP_GET, handleFile);
-    g_srv.on("/api/upload", HTTP_POST, uploadDone, uploadChunk);
-    g_srv.on("/api/status", HTTP_GET, handleStatus);
-    g_srv.on("/api/params", HTTP_GET, handleParams);
-    g_srv.on("/api/history", HTTP_GET, handleHistory);
-    g_srv.on("/api/set", HTTP_POST, handleSet);
-    g_srv.on("/api/cmd", HTTP_POST, handleCmd);
+    }).setFilter(ownWifi);
+    g_srv.on("/api/files", HTTP_GET, handleFiles).setFilter(ownWifi);
+    g_srv.on("/api/file", HTTP_GET, handleFile).setFilter(ownWifi);
+    g_srv.on("/api/upload", HTTP_POST, uploadDone, uploadChunk).setFilter(ownWifi);
+    g_srv.on("/api/status", HTTP_GET, handleStatus).setFilter(ownWifi);
+    g_srv.on("/api/params", HTTP_GET, handleParams).setFilter(ownWifi);
+    g_srv.on("/api/history", HTTP_GET, handleHistory).setFilter(ownWifi);
+    g_srv.on("/api/set", HTTP_POST, handleSet).setFilter(ownWifi);
+    g_srv.on("/api/cmd", HTTP_POST, handleCmd).setFilter(ownWifi);
     // Firmware update: upload the base's firmware.bin. It is written to the spare app slot and
     // checked by the Update library; only a complete, valid image is activated. The reboot goes
     // through the control task (settings saved; the valve closes and the 5 min boot pause applies).
@@ -449,10 +516,11 @@ void begin() {
             if (final && g_ota_ok) g_ota_ok = Update.end(true);
             if (final && !g_ota_denied) Serial.printf("[ota] upload finished: %s\n", g_ota_ok ? "ok" : "FAILED");
             if (final && g_ota_ok) web::allowUpdate(0);   // one image per window
-        });
+        }).setFilter(ownWifi);
     // /fw/<image>.bin for the room node's OTA (ota.h on the node); only inside the update window
     // (a node image carries the radio key)
     g_srv.onNotFound([](AsyncWebServerRequest* rq) {
+        if (!ownWifi(rq)) { rq->send(404, "text/plain", "not found"); return; }
         const String& u = rq->url();
         if (u.startsWith("/fw/") && safeSdPath(u.c_str()) && web::updateWindowLeftS() > 0 && logger::sdOk() && SD.exists(u)) {
             Serial.printf("[web] serving %s\n", u.c_str());

@@ -19,6 +19,7 @@
 #include "history.h"
 #include "light.h"
 #include "logger.h"
+#include "net.h"
 #include "param_table.h"
 #include "radio_base.h"
 #include "relay.h"
@@ -57,6 +58,8 @@ uint32_t g_persist_soon_ms = 0;
 uint32_t g_profile_ms = 0;
 bool g_node_err_logged = false;        // node sensor error already reported
 uint32_t g_node_boot_seen = 0;
+uint32_t g_boot = 0;                   // boot number of the base (log column)
+tmc::ReturnPlanner g_return;           // planned return (docs/17 §6)
 
 // While a bench simulation runs, NVS keeps the LEARNED state from before it: model samples must
 // not teach the real room (and a reboot during the simulation finds the real values). The billed
@@ -188,7 +191,40 @@ void saveAll() {
     esp_restart();
 }
 
+void saveReturn() {
+    settings::saveReturn(g_return.plan());
+}
+
+// Changes of the heating made by a person or from outside (not settings, not the clock).
+bool isHeatingChange(ReqType t) {
+    switch (t) {
+        case ReqType::SetMode: case ReqType::AdjustSetpoint: case ReqType::SetSetpoint: case ReqType::StartBoost:
+        case ReqType::StopBoost: case ReqType::Arrive: case ReqType::SetLimpLevel: case ReqType::ResumeWindow:
+        case ReqType::SetReturn: case ReqType::CancelReturn: return true;
+        default: return false;
+    }
+}
+
+// Planned return: starts the heating in time, or goes back to VIA when nobody came.
+void stepReturn() {
+    const tmc::ReturnAct a = g_return.step(timekeeper::now(), timekeeper::valid(), g_ctl.mode());
+    if (a == tmc::ReturnAct::None) return;
+    if (a == tmc::ReturnAct::Start) g_ctl.startReturn();
+    if (a == tmc::ReturnAct::GiveUp) g_ctl.setMode(tmc::Mode::Away);
+    saveReturn();
+    logger::text(a == tmc::ReturnAct::Start ? "planned return: heating starts"
+                 : a == tmc::ReturnAct::GiveUp ? "planned return: nobody came in 24 h; back to VIA"
+                                               : "planned return dropped (house not on VIA or time passed)", timekeeper::now());
+}
+
 void handleRequest(const Request& r, uint32_t now) {
+    if (isHeatingChange(r.type)) {
+        if (!r.remote) shared::noteLocalChange(timekeeper::now());   // an older remote request loses
+        if (r.type != ReqType::SetReturn && g_return.plan().started) {
+            g_return.touched();
+            saveReturn();
+        }
+    }
     switch (r.type) {
         case ReqType::SetMode:
             if (r.i >= 0 && r.i <= 4) g_ctl.setMode(static_cast<tmc::Mode>(r.i));
@@ -287,6 +323,26 @@ void handleRequest(const Request& r, uint32_t now) {
             }
             markDirty(now);
             break;
+        case ReqType::SetReturn:
+            if (g_return.set(r.u, timekeeper::now(), static_cast<uint8_t>(r.i < 0 || r.i > 255 ? 0 : r.i))) {
+                if (r.d == 1.0 && g_ctl.mode() != tmc::Mode::Off) g_ctl.setMode(tmc::Mode::Away);
+                saveReturn();
+                logger::text(r.remote ? "planned return set (remote)" : "planned return set", timekeeper::now());
+            }
+            break;
+        case ReqType::CancelReturn:
+            if (g_return.plan().at) {
+                g_return.cancel();
+                saveReturn();
+                logger::text("planned return cancelled", timekeeper::now());
+            }
+            break;
+        case ReqType::SetApChannel:
+            if (r.i >= 1 && r.i <= 13 && g_cfg.ap_channel != r.i) {
+                g_cfg.ap_channel = static_cast<uint8_t>(r.i);
+                markDirty(now);
+            }
+            break;
         case ReqType::SetTouchCal: {
             TouchCal c;
             c.x_min = r.v[0];
@@ -330,6 +386,8 @@ Snapshot buildSnapshot(uint32_t now) {
     radio_base::roomInfo(&s.node);
     s.chip_c = temperatureRead();
     s.cpu_mhz = static_cast<uint16_t>(getCpuFrequencyMhz());
+    s.ret = g_return.plan();
+    s.boot = g_boot;
     return s;
 }
 
@@ -358,6 +416,8 @@ void controlTask(void*) {
             g_cfg.params = g_ctl.params();
             markDirty(now);
         }
+
+        stepReturn();
 
         // 2. sensors
         RoomSample rs;
@@ -498,14 +558,19 @@ void setup() {
     radio_base::setTxPower(g_cfg.wifi_tx_qdbm);
     web::begin();
 
-    logger::begin();
+    g_boot = settings::nextBoot();
+    logger::begin(g_boot);
     char line[96];
-    snprintf(line, sizeof line, "boot fw %d.%d reset %s", TM_FW_MAJOR, TM_FW_MINOR, resetReason(rr));
+    snprintf(line, sizeof line, "boot %lu fw %d.%d reset %s", static_cast<unsigned long>(g_boot), TM_FW_MAJOR, TM_FW_MINOR,
+             resetReason(rr));
     logger::text(line, timekeeper::now());
 
     // controller: starts in lockout (OFF_MIN from now) whatever the reset reason
     g_ctl.begin(millis(), g_cfg.params, g_cfg.schedule, ps, g_cfg.mode, /*start_unlocked=*/false);
     if (have_prof) g_ctl.restoreDayProfile(prof);
+    tmc::ReturnPlan plan;
+    if (settings::loadReturn(&plan)) g_return.restore(plan);
+    if (g_return.plan().started && g_ctl.mode() == tmc::Mode::Auto) g_ctl.startReturn();   // restarted while warming up
     Serial.printf("[profile] day profile: %d of 48 half hours known\n", g_ctl.dayProfile().slotsKnown(g_cfg.params.profile_min_days));
     g_cfg.params = g_ctl.params();
     g_cfg.schedule = g_ctl.schedule();
@@ -515,6 +580,8 @@ void setup() {
     setupWatchdog();
     radio_base::startTask();
     xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, nullptr, 1);
+    net::begin(g_boot, rr == ESP_RST_PANIC || rr == ESP_RST_INT_WDT || rr == ESP_RST_TASK_WDT || rr == ESP_RST_WDT ||
+                           rr == ESP_RST_BROWNOUT);   // does nothing unless switched on
     enableLoopWDT();             // UI/console hang -> reboot as well
     Serial.println("ready. Type 'help'.");
 }

@@ -6,6 +6,8 @@
 #pragma once
 #include <cstdint>
 #include "tm_controller.h"
+#include "tm_return.h"
+#include "tm_sync.h"
 
 struct TouchCal {
     int16_t x_min = 300, x_max = 3800;   // raw X at screen left / right
@@ -52,5 +54,15 @@ bool savePersistent(const tmc::PersistentState& ps);
 // Learned day profile (tmc::DayProfile::Data), saved with the learned state.
 bool loadProfile(tmc::DayProfile::Data* d);
 bool saveProfile(const tmc::DayProfile::Data& d);
+// Boot number, +1 at every start (identifies log lines; a factory reset keeps it).
+uint32_t nextBoot();
+// Planned return.
+bool loadReturn(tmc::ReturnPlan* p);
+bool saveReturn(const tmc::ReturnPlan& p);
+// Remote access (NVS "tmnet"): Wi-Fi networks, VPS, and what was last requested from outside.
+tmy::NetCfg loadNet();
+bool saveNet(const tmy::NetCfg& c);
+bool loadGate(tmy::GateState* g);
+bool saveGate(const tmy::GateState& g);
 void factoryReset();
 }  // namespace settings
