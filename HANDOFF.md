@@ -1,3 +1,15 @@
+# Handoff — remote access plan (2026-12-28)
+
+**State:** plan only, in [docs/17-remote-access.md](docs/17-remote-access.md) (decision D38). No firmware,
+VPS or Home Assistant change was made.
+**Next:** answer Q1–Q5 (docs/17 §10), then start at step **S0** (docs/17 §8).
+**Blocker found:** a clean build of `main` fails, because PlatformIO no longer offers LovyanGFX 1.2.34.
+Fix, first thing in S0: `https://github.com/lovyan03/LovyanGFX.git#1.2.34` in `firmware/platformio.ini`.
+**Waiting elsewhere:** the overnight runs left uncommitted firmware fixes (F1–F5) and docs 15 and 16 on the
+laptop. Decide on them before S2, they touch the same files.
+
+---
+
 # Handoff — session 2026-12-04/05 (base fw 0.10, node fw 0.4)
 
 Branch **`bench1-followups`** (not pushed from this session: no Git credentials in the agent's
