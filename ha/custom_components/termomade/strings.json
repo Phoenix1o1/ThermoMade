@@ -1,0 +1,109 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TermoMade",
+        "description": "The bridge to the VPS must already work in the Mosquitto app (see the documentation). Use the device name of server/site.toml.",
+        "data": {
+          "device": "Device name"
+        }
+      }
+    },
+    "error": {
+      "bad_device": "Lower case letters, digits and single _ only, up to 16"
+    },
+    "abort": {
+      "already_configured": "This thermostat is already set up"
+    }
+  },
+  "exceptions": {
+    "no_link": {
+      "message": "The VPS cannot be reached: request not sent."
+    },
+    "past_date": {
+      "message": "Choose a date in the future."
+    }
+  },
+  "entity": {
+    "climate": {
+      "thermostat": {}
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "valve_today": {
+        "name": "Valve open today"
+      },
+      "node_battery": {
+        "name": "Room sensor battery"
+      },
+      "wifi": {
+        "name": "Wi-Fi signal"
+      },
+      "memory_low": {
+        "name": "Lowest free memory"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "history_until": {
+        "name": "History complete until"
+      },
+      "history_missing": {
+        "name": "History still to copy"
+      },
+      "last_request": {
+        "name": "Last request",
+        "state": {
+          "none": "None",
+          "waiting": "Waiting for the house",
+          "applied": "Applied",
+          "expired": "Expired",
+          "local_change": "Changed by hand in the house",
+          "too_soon": "Too soon after the last one",
+          "bad_value": "Not allowed",
+          "old": "Outdated",
+          "future": "Clock differs",
+          "bad_format": "Not understood"
+        }
+      }
+    },
+    "binary_sensor": {
+      "online": {
+        "name": "Thermostat online"
+      },
+      "server": {
+        "name": "VPS connection"
+      },
+      "valve": {
+        "name": "Valve"
+      },
+      "window": {
+        "name": "Open window"
+      },
+      "problem": {
+        "name": "Problem"
+      }
+    },
+    "button": {
+      "arrive": {
+        "name": "Arrival: heat now"
+      },
+      "window_closed": {
+        "name": "Window closed: resume heating"
+      },
+      "cancel_return": {
+        "name": "Cancel planned return"
+      }
+    },
+    "datetime": {
+      "return": {
+        "name": "Planned return"
+      }
+    }
+  }
+}

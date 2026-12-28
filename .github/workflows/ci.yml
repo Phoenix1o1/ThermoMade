@@ -28,6 +28,40 @@ jobs:
           python3 tools/analysis/make_fake_logs.py -o /tmp/logs --days 2
           python3 tools/analysis/tm_logs.py summary /tmp/logs
 
+  # VPS side: relay and setup tool, with real brokers and the firmware's message code
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Mosquitto
+        run: |
+          sudo apt-get update && sudo apt-get install -y mosquitto
+          sudo systemctl stop mosquitto || true
+          pip install pytest "paho-mqtt>=1.6"
+      - name: Tests
+        working-directory: server
+        run: pytest -q
+
+  # The integration inside a test Home Assistant (versions pinned: they must fit together)
+  home-assistant:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Home Assistant for tests
+        run: |
+          pip install pytest-homeassistant-custom-component==0.13.375
+          C=$(python -c "import homeassistant, os; print(os.path.dirname(homeassistant.__file__))")/package_constraints.txt
+          pip install -c "$C" habluetooth bleak bluetooth-adapters bluetooth-auto-recovery bluetooth-data-tools paho-mqtt sqlalchemy fnv-hash-fast psutil-home-assistant
+      - name: Tests
+        working-directory: ha
+        run: pytest -q
+
   # Build all three firmware images and keep the binaries
   firmware:
     runs-on: ubuntu-latest

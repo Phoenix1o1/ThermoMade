@@ -1,0 +1,49 @@
+# TermoMade alerts. Copy the automations you want into Home Assistant and set your phone in "action:".
+# Silence is NOT an alert: with a repeater that is only on during visits the house is offline most of the
+# year. If the uplink stays on all winter, add the last one.
+automation:
+  - alias: "TermoMade: house too cold"
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.termomade_temperature
+        below: 5
+        for: "00:10:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Casa in montagna: freddo"
+          message: "Stanza a {{ states('sensor.termomade_temperature') }} °C."
+
+  - alias: "TermoMade: problem"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.termomade_problem
+        to: "on"
+        for: "00:15:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: "Termostato"
+          message: "Problema: {{ state_attr('binary_sensor.termomade_problem', 'alarms') | join(', ') or 'sensore stanza' }}"
+
+  - alias: "TermoMade: request not carried out"
+    triggers:
+      - trigger: state
+        entity_id: sensor.termomade_last_request
+        to: [expired, local_change, too_soon, bad_value]
+    actions:
+      - action: notify.notify
+        data:
+          title: "Termostato"
+          message: "Richiesta {{ state_attr('sensor.termomade_last_request', 'kind') }}: {{ states('sensor.termomade_last_request') }}"
+
+  # Only with an uplink that is always on:
+  # - alias: "TermoMade: no contact"
+  #   triggers:
+  #     - trigger: state
+  #       entity_id: binary_sensor.termomade_thermostat_online
+  #       to: "off"
+  #       for: "02:00:00"
+  #   actions:
+  #     - action: notify.notify
+  #       data: { title: "Termostato", message: "Nessun contatto da 2 ore." }

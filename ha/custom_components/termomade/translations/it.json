@@ -1,0 +1,109 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TermoMade",
+        "description": "Il ponte verso il VPS deve già funzionare nell'app Mosquitto (vedi la documentazione). Usa il nome del dispositivo di server/site.toml.",
+        "data": {
+          "device": "Nome del dispositivo"
+        }
+      }
+    },
+    "error": {
+      "bad_device": "Solo minuscole, cifre e _ singoli, fino a 16"
+    },
+    "abort": {
+      "already_configured": "Questo termostato è già configurato"
+    }
+  },
+  "exceptions": {
+    "no_link": {
+      "message": "VPS non raggiungibile: richiesta non inviata."
+    },
+    "past_date": {
+      "message": "Scegli una data futura."
+    }
+  },
+  "entity": {
+    "climate": {
+      "thermostat": {}
+    },
+    "sensor": {
+      "temperature": {
+        "name": "Temperatura"
+      },
+      "humidity": {
+        "name": "Umidità"
+      },
+      "valve_today": {
+        "name": "Valvola aperta oggi"
+      },
+      "node_battery": {
+        "name": "Batteria sensore stanza"
+      },
+      "wifi": {
+        "name": "Segnale Wi-Fi"
+      },
+      "memory_low": {
+        "name": "Memoria libera minima"
+      },
+      "last_seen": {
+        "name": "Ultimo contatto"
+      },
+      "history_until": {
+        "name": "Storico completo fino a"
+      },
+      "history_missing": {
+        "name": "Storico da copiare"
+      },
+      "last_request": {
+        "name": "Ultima richiesta",
+        "state": {
+          "none": "Nessuna",
+          "waiting": "In attesa della casa",
+          "applied": "Eseguita",
+          "expired": "Scaduta",
+          "local_change": "Modificato a mano in casa",
+          "too_soon": "Troppo presto dopo l'ultima",
+          "bad_value": "Non consentita",
+          "old": "Superata",
+          "future": "Orologi diversi",
+          "bad_format": "Non capita"
+        }
+      }
+    },
+    "binary_sensor": {
+      "online": {
+        "name": "Termostato in linea"
+      },
+      "server": {
+        "name": "Collegamento VPS"
+      },
+      "valve": {
+        "name": "Valvola"
+      },
+      "window": {
+        "name": "Finestra aperta"
+      },
+      "problem": {
+        "name": "Problema"
+      }
+    },
+    "button": {
+      "arrive": {
+        "name": "Arrivo: scalda ora"
+      },
+      "window_closed": {
+        "name": "Finestra chiusa: riprendi"
+      },
+      "cancel_return": {
+        "name": "Annulla ritorno"
+      }
+    },
+    "datetime": {
+      "return": {
+        "name": "Ritorno programmato"
+      }
+    }
+  }
+}

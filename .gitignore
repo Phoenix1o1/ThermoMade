@@ -31,3 +31,4 @@ __pycache__/
 /server/site.toml
 /server/secrets/
 /server/out/
+.pytest_cache/

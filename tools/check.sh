@@ -24,6 +24,8 @@ step "golden vectors match the simulator" bash -c "cd tools/sim && python3 gen_g
 if [ $quick = 0 ]; then step "screens render (ui_preview)" tools/ui_preview/build.sh "$tmp/ui"; fi
 if python3 -c "import playwright" 2>/dev/null; then step "web page in a browser (mock API)" python3 tools/web_mock/test_page.py
 else echo "SKIP  web page test (pip install playwright && playwright install chromium)"; fi
+if command -v mosquitto >/dev/null && python3 -c "import paho.mqtt, pytest" 2>/dev/null; then step "VPS relay and setup (real brokers)" bash -c "cd server && python3 -m pytest -q"
+else echo "SKIP  VPS relay tests (needs mosquitto, pip install pytest paho-mqtt)"; fi
 step "log analysis tool (fake logs)" bash -c "python3 tools/analysis/make_fake_logs.py -o $tmp/logs --days 2 && python3 tools/analysis/tm_logs.py summary $tmp/logs"
 rm -rf "$tmp"
 [ $fail = 0 ] && echo "ALL OK" || echo "SOMETHING FAILED"

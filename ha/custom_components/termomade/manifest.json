@@ -1,0 +1,13 @@
+{
+  "domain": "termomade",
+  "name": "TermoMade",
+  "after_dependencies": [],
+  "codeowners": ["@Phoenix1o1"],
+  "config_flow": true,
+  "dependencies": ["mqtt", "recorder"],
+  "documentation": "https://github.com/Phoenix1o1/ThermoMade/blob/main/ha/README.md",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Phoenix1o1/ThermoMade/issues",
+  "version": "0.1.0"
+}

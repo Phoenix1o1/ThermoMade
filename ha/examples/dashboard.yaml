@@ -1,0 +1,30 @@
+# One dashboard view for TermoMade (Settings > Dashboards > raw configuration editor).
+title: Casa in montagna
+cards:
+  - type: thermostat
+    entity: climate.termomade
+  - type: entities
+    entities:
+      - binary_sensor.termomade_thermostat_online
+      - sensor.termomade_last_seen
+      - sensor.termomade_last_request
+      - datetime.termomade_planned_return
+      - button.termomade_cancel_planned_return
+      - button.termomade_arrival_heat_now
+      - sensor.termomade_valve_open_today
+      - binary_sensor.termomade_problem
+  # the history of the offline weeks is in the termomade: statistics, not in the entities
+  - type: statistics-graph
+    title: Temperature
+    entities: [termomade:termomade_temperature, termomade:termomade_setpoint]
+    days_to_show: 30
+    period: hour
+    stat_types: [mean]
+    chart_type: line
+  - type: statistics-graph
+    title: Valve open, hours a day
+    entities: [termomade:termomade_valve_open]
+    days_to_show: 30
+    period: day
+    stat_types: [change]
+    chart_type: bar
