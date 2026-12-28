@@ -6,7 +6,8 @@ valve and fuses its own temperature sensor with a **wireless room node** (which 
 clock). A small **Android app** lets the family control it over the house's own Wi-Fi. Fully
 offline: no internet on site. Bathroom/outdoor sensors can be added later.
 
-> Status (2026-12-05): **base fw 0.10 / node fw 0.4 on the bench** (see [HANDOFF.md](HANDOFF.md)).
+> Status (2026-12-28): **base fw 0.11** adds remote access and the planned return, tested on a PC only.
+> Before that (2026-12-05): **base fw 0.10 / node fw 0.4 on the bench** (see [HANDOFF.md](HANDOFF.md)).
 > First overnight bench simulation (18.4 h) kept every hard rule
 > ([docs/14 run log](docs/14-bench-test.md#run-log)); its follow-ups are done: billed counters saved
 > live, node sensor self-recovery, sensor validity time and a learned day profile for LIMP,
@@ -65,7 +66,7 @@ flowchart LR
 | [12 Android app](docs/12-android-app.md) | Parents' app: WebView shell, binding to the offline AP, build & install |
 | [13 Enclosure](docs/13-enclosure.md) | **2-part OpenSCAD box on the 503 box (v1 model + STLs)**: layout, joint, print & assembly, mains safety |
 | [14 Bench test](docs/14-bench-test.md) | **Simulated room driven by the real relay**: SIMULAZIONE page, `sim` console, overnight test procedure and what to check |
-| [17 Remote access](docs/17-remote-access.md) | **Plan, not built:** private VPS + Home Assistant over the 4G repeater, offline history, remote requests, planned return |
+| [17 Remote access](docs/17-remote-access.md) | Private VPS + Home Assistant over the 4G repeater: offline history, remote requests, planned return, **first run on the CYD** |
 
 ## Repository layout
 
@@ -76,6 +77,8 @@ tools/ui_preview/   renders the CYD screens on a PC from the real firmware UI co
 reference/legacy/   old single-board sketch, kept for reference
 firmware/           PlatformIO monorepo: base (CYD), room node, libraries, tests
 android/            parents' app (Phase 3)
+server/             VPS: broker setup (tmctl.py) and tm-relay
+ha/                 Home Assistant integration, bridge, examples
 hardware/           wiring, enclosures (OpenSCAD), datasheets (Phase 0+)
 CLAUDE.md           context for AI-assisted sessions
 HANDOFF.md          state of the last session: what was done, verified, and what to do next

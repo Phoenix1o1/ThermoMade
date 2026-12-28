@@ -281,6 +281,12 @@ Arriving at 18 °C costs about 1.8 billed hours more than arriving cold, and **6
 less than the FAST cold arrival**. Without internet it needs the return date set before leaving
 ("VIA fino al …" on the CYD, or later from the phone app on site).
 
+### 5.2 Planned return (D23, base fw 0.11)
+
+`tmc::ReturnPlanner` (`tm_return.*`): on VIA until `at − lead` (default 18 h, table above), then
+`Controller::startReturn()` = AUTO with u ≤ uc (pulses only) until the setpoint is first reached, whatever the heating
+profile. A mode choice, boost or ARRIVO ends the limit. Hard rules unchanged. Not in the simulator yet.
+
 ## 6. Fallback / LIMP
 
 Chain: fused → room node only → CYD sensor only (frozen learned offset) → LIMP.

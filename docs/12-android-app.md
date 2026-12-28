@@ -57,6 +57,6 @@ flowchart LR
 
 ## Out of scope (no internet on site)
 
-Remote control from outside the house, push notifications, cloud backup. If the house ever gets
+(Remote access now goes through Home Assistant: [17](17-remote-access.md).) Remote control from outside the house, push notifications, cloud backup. If the house ever gets
 connectivity (even a cheap 4G router), the same API can be exposed through a VPN (e.g.
 WireGuard/Tailscale on a small router) without changing the app much.

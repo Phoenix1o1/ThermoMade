@@ -145,7 +145,8 @@ The house has no internet, so the base runs **AP only on a fixed channel** (defa
 in Settings). Nodes use the channel they stored at pairing. ESP-NOW and the AP share the radio
 without problems.
 
-*If an STA mode (home router) is ever added:* the channel would follow the router. Nodes
+*Since base fw 0.11 the base can also join the house's Wi-Fi* ([17 §3](17-remote-access.md)): the channel then follows
+the router and HELLO_ACK carries the real one. The original note: the channel would follow the router. Nodes
 would then rescan channels 1–13 after 3 consecutive send failures (HELLO on each channel until the
 base answers), and the base would disable modem power-save (`WIFI_PS_NONE`) so it doesn't miss
 frames.

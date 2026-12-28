@@ -16,8 +16,9 @@ from tm_relay.__main__ import make_client
 from thermostat import Thermostat
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+MOSQUITTO = os.environ.get("MOSQUITTO", "mosquitto")
 CTL = os.path.join(HERE, "..", "tmctl.py")
-pytestmark = pytest.mark.skipif(not shutil.which("mosquitto"), reason="mosquitto not installed")
+pytestmark = pytest.mark.skipif(not shutil.which(MOSQUITTO), reason="mosquitto not installed")
 
 
 def free_port():
@@ -60,10 +61,10 @@ class World:
         (self.d / "home.conf").write_text(user + "allow_anonymous true\nlistener %d 127.0.0.1\n" % self.home_port + t)
         t = (o / "relay.toml").read_text().replace("port = 1883", "port = %d" % self.inner).replace("/var/lib/tm-relay", str(self.d / "data"))
         (self.d / "relay.toml").write_text(t)
-        self.run("mosquitto", "-c", self.d / "vps.conf")
+        self.run(MOSQUITTO, "-c", self.d / "vps.conf")
         time.sleep(0.4)
         self.run(sys.executable, "-m", "tm_relay", self.d / "relay.toml", cwd=os.path.join(HERE, ".."))
-        self.run("mosquitto", "-c", self.d / "home.conf")
+        self.run(MOSQUITTO, "-c", self.d / "home.conf")
 
     def run(self, *cmd, cwd=None):
         self.procs.append(subprocess.Popen([str(c) for c in cmd], cwd=cwd, stdout=open(self.d / "log.txt", "a"), stderr=subprocess.STDOUT))

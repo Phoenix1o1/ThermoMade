@@ -8,7 +8,7 @@ with other things, as long as nothing else uses Mosquitto.
 
 ## Set up
 
-On your computer (needs Python 3.11+, `openssl` and `mosquitto_passwd`), or directly on the VPS:
+On the VPS itself, or on your computer (needs Python 3.11+ and `openssl`):
 
 ```bash
 cd server

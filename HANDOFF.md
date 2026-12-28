@@ -1,12 +1,31 @@
-# Handoff — remote access plan (2026-12-28)
+# Handoff — remote access built (2026-12-28, base fw 0.11)
 
-**State:** plan only, in [docs/17-remote-access.md](docs/17-remote-access.md) (decision D38). No firmware,
-VPS or Home Assistant change was made.
-**Next:** answer Q1–Q5 (docs/17 §10), then start at step **S0** (docs/17 §8).
-**Blocker found:** a clean build of `main` fails, because PlatformIO no longer offers LovyanGFX 1.2.34.
-Fix, first thing in S0: `https://github.com/lovyan03/LovyanGFX.git#1.2.34` in `firmware/platformio.ini`.
-**Waiting elsewhere:** the overnight runs left uncommitted firmware fixes (F1–F5) and docs 15 and 16 on the
-laptop. Decide on them before S2, they touch the same files.
+Branch **`remote-access-plan`**, pushed. Everything below runs in tests on a PC; **nothing has run on a CYD, on the real
+VPS or in the real Home Assistant.** Design, state and reasons: [docs/17](docs/17-remote-access.md).
+
+| Part | Where | Tested how |
+|---|---|---|
+| Base fw 0.11: network (off by default), log copy, remote requests | `firmware/src/base/net.cpp`, `lib/tm_sync` | Rules: native tests with memory checks. `net.cpp` itself: compiles, no more |
+| Planned return (D39), pages RITORNO and RETE, web page sections | `lib/tm_control/src/tm_return.*`, `ui_menu.cpp`, `web_page.h` | Native tests, rendered screens, browser test |
+| SD: daily event files, `nt-<boot>.csv`, `card.id`, new columns | `logger.cpp` | Compiles; formats read by `tm_logs.py` and the relay |
+| VPS | `server/` | 28 tests, real brokers over TLS; installer run once on Ubuntu 24.04 (systemd stubbed) |
+| Home Assistant | `ha/` | 6 tests in a test Home Assistant 2026.10 |
+
+## Next, in this order
+
+1. **Decide on the overnight work** (laptop, `sleepytoken\nights`): firmware fixes F1–F5 and docs 15, 16 are uncommitted.
+   F2–F5 change `tm_controller.cpp`, which this branch also touches (a few lines): merge them on top of it.
+2. **CYD on the bench:** docs/17 §11, steps 1–8. Step 6 (free memory with TLS) decides whether the design holds.
+3. **VPS after the reset** (and the domain, now or later): [server/README.md](server/README.md).
+4. **Home Assistant:** [ha/README.md](ha/README.md). First replace the broker login with a strong one.
+5. Answer Q1 and Q2 (docs/17 §10): can the repeater stay on, can its channel be fixed to 1?
+
+## Good to know
+
+- Flash is at 82.7 % of the slot. The network adds about 4.6 kB of static RAM even when off.
+- After flashing 0.11, going back to 0.10 is safe for settings; 0.10 writes to `events.csv` again.
+- Local build without the PlatformIO registry is possible, but CI is simpler: push and read the result.
+- Not started: signed remote firmware update (S7); the return is not in the Python simulator.
 
 ---
 

@@ -23,7 +23,11 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
   to a file after every boot repeats the header, so a day file that spans a firmware update is
   still read correctly (`tm_logs.py` reads columns by header name).
 - Empty fields for sensors that are missing or invalid.
-- Without a valid clock the lines go to `/log/notime.csv` (the `uptime_s` column still orders them).
+- **Since base fw 0.11** two more columns follow: `boot` (number of the start) and `time_src` (0 none, 1 node RTC,
+  2 manual/phone, 3 SD card: approximate, 4 internet).
+- Without a valid clock the lines go to `/log/nt-<boot>.csv`. When the clock gets set, a line
+  `#anchor,<boot>,<unix>,<uptime_s>` follows there, so they can be dated afterwards. (`notime.csv` until fw 0.10.)
+- `/log/card.id`: random number of the card, for the copy on the VPS ([17](17-remote-access.md)).
 - During a bench simulation ([14](14-bench-test.md)) the lines go to `/log/sim-YYYY-MM-DD.csv`
   instead. These have the same columns plus `sim_ambient` (0 real, 1 synthetic, 2 real→synthetic
   fallback), `sim_air`, `sim_mass`, `sim_return`, `sim_out`, `sim_power_w`, `sim_valve`,
@@ -37,12 +41,11 @@ unix,local,uptime_s,t_ctrl,src,t_room,rh,t_base,t_base_corr,offset,sp,mode,perio
   is never copied into a node's RTC.
 - When the card is more than 90 % full the oldest daily files are deleted (checked once a day).
   A year of logs is ~60 MB.
-- `events.csv` above 1 MB and `notime.csv` above 4 MB become `events-old.csv` / `notime-old.csv`
-  (replacing the previous one) and a new file starts (checked every 10 min). `tm_logs.py` reads
-  only the current files.
+- Files only grow and never change name (needed for the copy). The rotation of `events.csv` and `notime.csv` ended with
+  fw 0.10; `tm_logs.py` reads old and new names.
 - Planned: a RAM ring buffer of 24 h for the web charts, a header line with the parameters.
 
-### Events (`/log/events.csv`, implemented in v0.1)
+### Events (`/log/ev-YYYY-MM-DD.csv`; one `events.csv` until fw 0.10)
 
 `unix,local,uptime_s,event,a,b,x,y` with events `valve_open`/`valve_close` (a = reason,
 x = u, y = temperature), `mode` (a = new, b = previous), `setpoint` (x = value), `source`,

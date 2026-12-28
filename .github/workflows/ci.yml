@@ -40,9 +40,12 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y mosquitto
           sudo systemctl stop mosquitto || true
+          cp /usr/sbin/mosquitto /tmp/mosquitto-test   # Ubuntu's AppArmor profile keeps the original out of the test folders
           pip install pytest "paho-mqtt>=1.6"
       - name: Tests
         working-directory: server
+        env:
+          MOSQUITTO: /tmp/mosquitto-test
         run: pytest -q
 
   # The integration inside a test Home Assistant (versions pinned: they must fit together)

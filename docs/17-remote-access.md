@@ -1,6 +1,8 @@
 # 17 — Remote access: the house → private VPS → Home Assistant
 
-Status: **plan, ready to implement, nothing built** (2026-12-28). Numbers 15 and 16 are left free
+Status (2026-12-28): **built and tested on a PC, never run on the thermostat.** Base fw 0.11 with the
+network off by default, [server/](../server/README.md) (VPS) and [ha/](../ha/README.md) (Home Assistant). The VPS and
+the domain are settings (§7). What is left: §8 and the first run in §11. Numbers 15 and 16 are left free
 for the firmware review and the bench run 2 checklist, which are written but not merged yet.
 This repository is public: no addresses, host names, users or keys belong in this file.
 
@@ -99,18 +101,17 @@ Protection, because it shares the chip with the control:
 
 | Guard | Value to start with |
 |---|---|
-| Free heap needed before a TLS connection | 60 kB, with two free blocks of 17 kB |
+| Free heap needed before a TLS connection | 60 kB, with two free blocks of 17 kB (tried, not guessed) |
 | Drop the connection below | 20 kB free |
-| Crash guard | 3 crashes or watchdog resets within 30 min with `net` on → `net` stays off 24 h, event logged |
+| Crash guard | 3 crashes, watchdog or brown-out resets in a row, each within 30 min with `net` on → `net` stays off 24 h, event logged |
 | Back-off after a failed connection | 1, 2, 5, then 15 min |
 | Off switch | RETE page on the screen, web page, console `net off` |
 
 ### Measured and checked
 
 - Flash: base fw 0.10 uses 1 362 031 of 1 835 008 bytes (74.2 %), static RAM 82 756 of 327 680
-  (last CI run). A test build with the MQTT + TLS client
-  linked in adds 115 kB of flash (**80.5 %**, 358 kB left) and 1.8 kB of static RAM (2026-12-28,
-  compiled only, not run).
+  (last CI run). **Fw 0.11 with everything of this document:
+  82.7 %** (317 kB left), static RAM 87 404 (compiled, not run).
 - The pinned libraries include the MQTT client with TLS. TLS buffers are fixed at 16 kB in + 16 kB
   out, and pre-shared-key mode is not enabled, so a connection needs roughly 40–50 kB of heap
   (estimate). **The free heap on the real board is not known: gate G1 measures it first.**
@@ -118,6 +119,9 @@ Protection, because it shares the chip with the control:
   the network part to a second ESP32 (S3 with PSRAM) wired to the base's serial port.
 
 ### Topics (`tm/<device>/…`)
+
+Formats: `lib/tm_sync/src/tm_sync.h` and `server/tm_relay/wire.py`; a test compiles the first and compares
+them. Plain text with `;`, so the base needs no JSON parser.
 
 | Topic | Direction | Content |
 |---|---|---|
@@ -153,7 +157,7 @@ Changes needed on the SD card, so files only grow and never change name:
 |---|---|---|
 | `events.csv` rotates to `events-old.csv` | One file a day, `/log/ev-YYYY-MM-DD.csv` | After a rename the VPS copy would no longer match |
 | `notime.csv` shared by all boots | `/log/nt-<boot>.csv`, plus an anchor line when the clock gets set | The VPS can then work out the real times |
-| No boot number in the lines | New last columns `boot`, `time_src` | `(boot, uptime_s)` identifies a minute even if the clock was wrong |
+| No boot number in the lines | New columns `boot`, `time_src` after `node_err_total` | Lines written with an unknown or approximate clock get their real time as soon as the same boot has a good one |
 | — | `/log/card.id`, random, made once | A swapped card starts a new history |
 
 `tm_logs.py` and `pull_sd.py` must read both the old and new names. `sim-*` files are not sent.
@@ -163,7 +167,8 @@ empty VPS copies the last 60 days first, then the rest.
 **In HA.** HA cannot insert old minute values into an entity's normal history. It does accept
 hourly long-term statistics for the past, so a small integration (`custom_components/termomade`)
 receives closed hours from `tm-relay` and calls `async_add_external_statistics`: room temperature,
-humidity, setpoint, billed minutes. Writing an hour twice replaces it, so repeats are harmless.
+humidity, setpoint, billed minutes. Writing an hour twice replaces it, so repeats are harmless. The integration
+reads the hours back from the database before it confirms them; unconfirmed hours are sent again.
 The call needs `mean_type` and `unit_class`
 ([HA developer blog](https://developers.home-assistant.io/blog/2025/10/16/recorder-statistics-api-changes)).
 Minute detail stays on the VPS (exact SD files + SQLite), where `tm_logs.py` works unchanged.
@@ -192,7 +197,7 @@ time, with the efficient recovery. Default lead 18 h, the best trade-off in the 
 fully offline once set**. It is dropped 24 h after the return time if nobody touched the thermostat,
 and the house goes back to VIA. Needs a valid clock: if it is lost, stay on VIA and show it.
 
-**In HA:** one device with a `climate` entity (AUTO / GIORNO / NOTTE / VIA / OFF), ARRIVO button,
+**In HA** (all entities come from the integration, nothing is created by the VPS): one device with a `climate` entity (AUTO / GIORNO / NOTTE / VIA / OFF), ARRIVO button,
 return date, sensors, *last seen*, *history complete up to*, and *last request: waiting / applied /
 rejected / expired*. While offline the live sensors show unavailable instead of a frozen old value, and
 the setpoint cannot be changed. The return date can still be sent: `tm-relay` keeps it until the base is online or the date has passed.
@@ -202,6 +207,9 @@ the setpoint cannot be changed. The return date can still be sent: `tm-relay` ke
 **VPS:** Mosquitto + `tm-relay` (Python, systemd, own user, SQLite). Only the MQTT TLS port is
 public; SSH stays on the private network.
 
+- Everything is made by `server/tmctl.py` from one file, `site.toml`. **Address first, domain later:** set
+  `domain`, run it again; keys, passwords and data stay, the old address stays valid, and the thermostat
+  and HA need only the new name.
 - Own certificate authority (EC P-256): no domain or renewals needed. The CA key is kept offline.
   The base checks the server against it. Host and port are settings, so the VPS can move.
 - One login each for base, relay and HA's bridge, with an access list: the base can write only its own
@@ -218,20 +226,18 @@ before the bridge is switched on.
 alert only if the uplink is always on. After an absence: one summary (lowest temperature, alarms, billed
 minutes).
 
-## 8. Implementation order
+## 8. State of the work
 
-Each step is one branch and PR, usable alone, and leaves the thermostat working.
-
-| Step | Content | Done when |
+| Step | Content | State (2026-12-28) |
 |---|---|---|
-| **S0** | Repair the build: PlatformIO dropped LovyanGFX 1.2.34, so a clean build of `main` fails. Pin the Git tag instead. Decide on the unmerged overnight fixes (docs 15, 16) first, because they touch the same files. Finish bench run 2 on fw 0.10 | CI green from an empty cache |
-| **S1 / G1** | Heap report (free, lowest, largest block) and a TLS connection test on the real CYD with screen, web page, SD and node all busy | ≥ 20 kB stays free for 24 h, else fallback (a) or (b) of §4 |
-| **S2** | Wi-Fi client, channel handling, NTP, web page on own AP only, RETE page, guards | Node loses no more than 4 reports at a channel change; none during 24 h without repeater, beyond today's rate |
-| **S3** | VPS: broker, certificates, access list, `tm-relay`, backup. Tested with a simulated base | Tests pass with messages dropped, repeated and reordered |
-| **S4** | SD file changes, log sync, live state | Copy on the VPS identical to the card (SHA-256) after 50 random cuts |
-| **S5** | Bridge, HA entities, history importer, dashboard | A simulated 14-day gap is filled in HA |
-| **S6** | Requests, then planned return (simulator and golden vectors first, then C++) | Tests below |
-| **S7** *(optional)* | Remote firmware update: signed image fetched to the SD card, then the existing update with rollback | Unsigned or cut image refused |
+| **S0** | Build repaired (LovyanGFX 1.2.34 by Git tag) | Done, CI green. **Open:** the overnight fixes F1–F5 and docs 15, 16 are not merged; bench run 2 not done |
+| **S1 / G1** | Heap report: console `status`/`net`, web page Rete, `heap_min` in the state | Written. **To measure on the CYD** |
+| **S2** | Wi-Fi client, channel handling, NTP, web page on own AP only, RETE page, guards | Written. Rules unit-tested; **radio behaviour not tested** |
+| **S3** | VPS: broker, certificates, access list, `tm-relay`, backup | Done. Installer run once on Ubuntu 24.04 with systemd stubbed. **Not on your VPS** |
+| **S4** | SD file changes, log copy, live state | Relay side done: byte-identical after 50 cuts on a line losing, repeating and reordering 15 % of messages. **Card side compiled only** |
+| **S5** | Bridge, HA integration, history import, examples | Done against a test HA 2026.10 and real brokers. **Not installed in your HA** |
+| **S6** | Remote requests, planned return | Rules unit-tested, also through the real chain; pages rendered and browser-tested. **Not on the CYD** |
+| **S7** *(optional)* | Remote firmware update, signed | Not started |
 
 ### Tests that must pass before it goes to the house
 
@@ -263,8 +269,23 @@ Problems found while checking a first version against the code, and what changed
 
 | ID | Question | If unanswered |
 |---|---|---|
-| **Q1** | Can the 4G repeater (or a small 4G router with its own SIM) stay on all winter? Only this gives pre-heating from the phone and freeze alarms | Plan for visits only |
+| **Q1** | Can the 4G repeater (or a small 4G router with its own SIM) stay on all winter? Only this gives pre-heating from the phone and freeze alarms | Visits only |
 | Q2 | Repeater model: can its Wi-Fi channel be fixed to 1? What network range does it use? | Channel handling of §3 |
-| Q3 | Which VPS, its system and free memory? Can its provider firewall open one port? | Checked at S3, before any change |
-| Q4 | Which CYD can be used for G1? | S3 can go ahead meanwhile |
+| Q3 | ~~Which VPS~~ → it will be reset and get a domain; both are settings (2026-12-28) | — |
+| Q4 | When can a CYD be connected for §11? | The rest can be set up meanwhile |
 | Q5 | Who may operate it from HA besides you? | Only you |
+
+## 11. First run on the CYD
+
+In this order; stop at the first failure. Note the numbers in this table.
+
+| # | Do | Expect |
+|---|---|---|
+| 1 | Copy the SD card. Flash base fw 0.11 over USB (node firmware unchanged), network still off. `status` after 1 h | Works as fw 0.10. Write down heap free / lowest / largest block |
+| 2 | `ls` on the console | New files `ev-<date>.csv`, `card.id`; the day file has `boot,time_src` at the end |
+| 3 | RITORNO: set a return 19 h ahead with the house on VIA, or `return <date> <time> 1` one hour and a few minutes ahead | VIA until the lead time, then AUTO with pulses only, event "planned return: heating starts" |
+| 4 | Web page > Rete: a phone hotspot as Wi-Fi, no server. *Accendi rete* | "Wi-Fi ok, manca il server"; clock source "internet" |
+| 5 | Watch the node for 30 min; switch the hotspot off and on; try another channel | Node back within 3 min each time, never LIMP. From the hotspot's side, the thermostat's page does not open |
+| 6 | **G1:** `server/tmctl.py` on any Linux PC in the same network with its address in `site.toml`; paste `thermostat.txt` | "Collegata al server". `status`: lowest heap ≥ 20 kB with screen, web page and node busy. If not: §4, fallback (a) |
+| 7 | Leave it 24 h, hotspot on and off | No reset, heap steady, copy on the server identical to the card (`sha256sum`) |
+| 8 | The tests of §8 that need hardware | |

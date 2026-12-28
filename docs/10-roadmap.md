@@ -31,7 +31,8 @@
 | D35 | Remote updates (offline) | Base: web upload, or from the SD card (`/fw/base_cyd.bin`), always with the on-device 10-min window and bootloader rollback (confirmed after 2 min). Node: OTA from the base's SD card over the base's Wi-Fi (`node ota`). Web page replaceable from `/www/index.html` (2026-12-05) |
 | D37 | Back of the box | **Flat plate flush on the wall**; PSU, relay and terminal block tied down in the 503 box itself (no printed pocket). Box 3 mm deeper (22.5 mm) for easier wiring; optional big access hole over the 503 box (`access_hole`); `mains_pocket = true` keeps the v1 pocket as an option (2026-12-07, [13](13-enclosure.md)) |
 | D36 | Heat in the enclosure | CPU 80 MHz while the screen is off, Wi-Fi TX power setting (11 dBm default), chip temperature logged (2026-12-05) |
-| D38 | Remote access (**planned, not built**, 2026-12-28) | The house has a 4G repeater, on only during visits (updates D4). Base → MQTT over TLS → private VPS ← bridge ← Home Assistant; SD logs copied in full after offline weeks; remote requests expire and never beat a local change. No VPN on the CYD ([17](17-remote-access.md)) |
+| D38 | Remote access (**built 2026-12-28, not yet run on hardware**) | The house has a 4G repeater, on only during visits (updates D4). Base → MQTT over TLS → private VPS ← bridge ← Home Assistant; SD logs copied in full after offline weeks; remote requests expire and never beat a local change. No VPN on the CYD. VPS and domain are settings ([17](17-remote-access.md)) |
+| D39 | Planned return (closes **D23**) | "VIA fino a …", 18 h lead, pulses only, offline; screen, web page or HA ([04 §5.2](04-control-algorithm.md)) |
 | — | Extra requirements | Night setback schedule, Android app for the parents, screen off after 30 s, 2-part OpenSCAD box on the 503 box with PSU inside |
 
 ### Still open

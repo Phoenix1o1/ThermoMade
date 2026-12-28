@@ -118,7 +118,7 @@ Pressing AUTO or GIORNO instead also ends VIA, without the forced hour.
 
 ## Hidden settings (long-press the clock 2 s)
 
-Hold the clock (top right of Home) for **2 seconds**. Eleven pages; **<** and **>** in the header
+Hold the clock (top right of Home) for **2 seconds**. Thirteen pages; **<** and **>** in the header
 move between pages, the red **X** returns to Home (the screen timeout also returns to Home).
 Values change with **−** / **+** (hold for auto-repeat). Every change is sent to the control task,
 which checks and clamps it (same limits as the console), applies it at once and **saves it to
@@ -346,6 +346,22 @@ Bench test against a model room ([14](14-bench-test.md)). The relay works for re
 
 <img src="img/ui/menu_11_manutenzione_conferma.png" width="320">
 
+### 12 RITORNO — planned return (base fw 0.11)
+
+![planned return](img/ui/menu_12_ritorno.png)
+
+Day and hour of the return; **VIA FINO A QUI** puts the house on VIA and stores the date. Heating starts 18 h
+before (web page: 1–48 h) with pulses only, so the house is warm in time at the lowest cost. Works without internet
+and survives power cuts; it needs a clock. Any choice made by hand while it is warming up ends it. If nobody
+touches the thermostat for 24 h after the date, it goes back to VIA. Home shows "VIA fino a ven 9/1 ore 18:00".
+
+### 13 RETE — remote access (base fw 0.11)
+
+![network](img/ui/menu_13_rete_collegata.png)
+
+On/off and what is going on. Names and passwords are entered on the web page (Impostazioni > Rete). Off by
+default; the thermostat never needs it ([17](17-remote-access.md)).
+
 ### Planned screens (Phase 3)
 
 | Screen | Content |
@@ -434,7 +450,7 @@ rules (valve pauses, setpoint limits) hold whatever the page sends.
 | `POST /api/upload?dir=fw\|www` (multipart field `file`) | Save a file on the SD card (name `[A-Za-z0-9_.-]`); 403 outside the upload window |
 | `POST /api/set` `name=&value=` | Change one parameter |
 | `POST /api/update` (multipart field `fw`) | Firmware update of the base |
-| `POST /api/cmd` `c=mode&v=0..4` · `c=sp&v=` · `c=adj&v=` · `c=boost&v=min` · `c=stop` · `c=arrive` · `c=limp&v=` · `c=profile&v=0..2` · `c=time&v=unix` · `c=sched&v=dayMin&v2=nightMin` · `c=screen&v=timeout&v2=max&v3=min&v4=auto` · `c=pair` · `c=save` · `c=window_resume` · `c=led` [`en br per pul idle dim`] · `c=power` [`eco tx`] · `c=node_ota` · `c=fw_sd` · `c=reset_learning&v=bits` | Commands (form-encoded); reply `{"ok":bool,"msg":".."}` |
+| `POST /api/cmd` `c=mode&v=0..4` · `c=sp&v=` · `c=adj&v=` · `c=boost&v=min` · `c=stop` · `c=arrive` · `c=limp&v=` · `c=profile&v=0..2` · `c=time&v=unix` · `c=sched&v=dayMin&v2=nightMin` · `c=screen&v=timeout&v2=max&v3=min&v4=auto` · `c=pair` · `c=save` · `c=window_resume` · `c=led` [`en br per pul idle dim`] · `c=power` [`eco tx`] · `c=node_ota` · `c=fw_sd` · `c=reset_learning&v=bits` · `c=return&v=unix&v2=leadHours` · `c=return_off` | Commands (form-encoded); reply `{"ok":bool,"msg":".."}` |
 
 Try the page without hardware: `python tools/web_mock/mock_server.py [port] [--boot]` →
 http://localhost:8080 (fake API with a little state, fake SD card in a temp folder; mock-only
@@ -442,6 +458,11 @@ commands `c=window`, `c=held`, `c=nosensor`, `c=ota`, `c=starting` to show those
 `tools/web_mock/test_page.py [--shots docs/img/ui]` drives it in a browser (Playwright; uses
 Chromium, or Edge/Chrome if Playwright's own browser is not installed) and is a step of
 `tools/check.sh`. Not yet: per-day schedule, PIN.
+
+Since base fw 0.11: `GET /api/net` (state, never a password) and `POST /api/net` with `a=on|off`,
+`a=wifi&slot=0..2&ssid=&pass=`, `a=vps&text=` (the text of `thermostat.txt`), `a=host&host=&port=`. `/api/status` has
+`ret_at`, `ret_on`, `ret_lead`, `net`. The server answers **only on the thermostat's own Wi-Fi**, never on the house's.
+Console: `net`, `net on|off`, `net host <name> [port]`, `return <date> <time> [lead h]`, `return off`.
 
 ## Serial console (115200 baud, implemented in v0.1)
 

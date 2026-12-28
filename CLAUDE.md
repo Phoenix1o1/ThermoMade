@@ -58,7 +58,10 @@ itself from `/fw/base_cyd.bin` (rollback guard, confirmed after 2 min), node OTA
 over its Wi-Fi (`node ota`, verified on the bench), `/www/index.html` overrides the page, console
 `put` + `tools/bench/push_sd.py`, `tools/ota/tm_ota.py`. Shared Italian status texts
 (`status_text.cpp`) for screen and web. Menu now 11 pages (LED E RISPARMIO, MANUTENZIONE).
-**Open: D13 (neutral in the 503 box?), D23 (planned return), D25 (LDR hole: on, position to confirm with the fit test)**
+**2026-12-28: base fw 0.11, compiled and PC-tested only:** remote access (`net.cpp`, `lib/tm_sync`, off by default),
+planned return (`tm_return.*`, D39), SD files `ev-<date>.csv` / `nt-<boot>.csv`, `server/` (VPS), `ha/` (Home Assistant).
+Design, state and first-run checklist: docs/17. LovyanGFX is pinned by Git tag (the registry dropped 1.2.34).
+**Open: D13 (neutral in the 503 box?), D25 (LDR hole: on, position to confirm with the fit test)**
 and others in `docs/10-roadmap.md`. Next: bench bring-up, then web server/JSON API, OTA, Android
 app (Phase 3).
 
@@ -79,7 +82,8 @@ app (Phase 3).
 6. Control logic (`firmware/lib/tm_control`) is **pure C++ with injected time**: no Arduino
    includes, unit-tested natively, behaviour matching `tools/sim/thermal_sim.py`
    (`PID`, `PulseModulator`, `TermoMade`, `Schedule`).
-7. Everything works offline. No feature may depend on internet.
+7. Everything the house needs works offline. Internet may only add remote reporting and remote requests;
+   losing it changes nothing in the control (docs/17). `net.cpp` only reads the Snapshot and posts Requests.
 
 ## Key parameters (source of truth: `docs/04-control-algorithm.md` §7)
 
@@ -144,6 +148,9 @@ warnings, golden vectors, screen render, web page in a browser against the mock,
   SD read-back `tools/bench/pull_sd.py` (console `ls`/`cat`), run data in `tools/bench/runs/`.
 - `tools/sim/arrival_study.py`: arrival scenarios; `ForcedStart` in `thermal_sim.py` mirrors
   `Controller::arrive()` (golden-tested).
+- Remote access (docs/17): `lib/tm_sync` (`tmy`; `tms` is a C struct like `tm`) = wire formats, request checks, scan plan,
+  crash guard, pure and unit-tested; `src/base/net.cpp` = Wi-Fi client + MQTT task. The Python tests in `server/tests`
+  compile `tm_sync`, so change both sides together. Public repo: never commit `server/site.toml`, `secrets/`, `out/`.
 - `src/node`: room node (SHT4x | DHT22 + DS3231); `battery.cpp` (A0, calibrated with `bat cal <mV>`),
   `ota.cpp` (update from the base), sensor self-recovery in `sensors.cpp`.
 - Base fw 0.10 additions: `led.cpp` (status LED), `status_text.cpp` (Italian status/info lines used by

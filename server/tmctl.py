@@ -10,11 +10,11 @@ thermostat and Home Assistant only need the new address (out/thermostat.txt, out
 
 secrets/ holds the certificate authority and the passwords: keep a copy off the VPS, never in Git."""
 import argparse
-import grp
+import base64
+import hashlib
 import ipaddress
 import json
 import os
-import pwd
 import re
 import secrets as rnd
 import shutil
@@ -71,6 +71,13 @@ def write(path, text, mode=0o644):
     with os.fdopen(fd, "w") as f:
         f.write(text)
     os.chmod(path, mode)
+
+
+def mosquitto_hash(password):
+    """What mosquitto_passwd writes (PBKDF2-SHA512), so render also runs where Mosquitto is not installed."""
+    salt = os.urandom(12)
+    h = hashlib.pbkdf2_hmac("sha512", password.encode(), salt, 101, 64)
+    return "$7$101$%s$%s" % (base64.b64encode(salt).decode(), base64.b64encode(h).decode())
 
 
 def make_secrets(d):
@@ -174,8 +181,7 @@ def render(a):
         topic write ha/{dev}/set/#
         """)
     p = os.path.join(out, "mosquitto", "passwd")
-    write(p, "".join("%s:%s\n" % kv for kv in pw.items()), 0o600)
-    run("mosquitto_passwd", "-U", p)
+    write(p, "".join("%s:%s\n" % (u, mosquitto_hash(v)) for u, v in pw.items()), 0o600)
     o("relay.toml", f"""
         host = "127.0.0.1"
         port = 1883
@@ -264,8 +270,10 @@ def render(a):
 
 
 def install(a):
-    if os.geteuid() != 0:
-        die("install needs sudo")
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        die("install runs on the VPS (Linux), with sudo")
+    import grp
+    import pwd
     out = a.out
     if not os.path.exists(os.path.join(out, "relay.toml")):
         die("nothing in %s: run render first" % out)
