@@ -37,7 +37,7 @@ td:last-child{text-align:right;white-space:nowrap}
 a{color:#7cc4ff}
 input,select{background:#0c0d0f;color:var(--fg);border:1px solid #444;border-radius:8px;padding:8px;font-size:15px;width:96px}
 textarea{width:100%;height:110px;background:#0c0d0f;color:var(--fg);border:1px solid #444;border-radius:8px;font:12px monospace}
-input.w{width:190px}
+input.w{width:215px;color-scheme:dark}
 input.ok{border-color:#2e7d32} input.bad{border-color:var(--red)}
 label{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;font-size:15px}
 pre,.pre{white-space:pre-wrap;font-size:13px;color:var(--dim);margin:0}

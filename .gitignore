@@ -25,3 +25,9 @@ tools/sim/out/
 
 # overnight bench logs (tools/bench/overnight_log.py)
 bench-logs/
+__pycache__/
+
+# server/: your site, keys and generated files
+/server/site.toml
+/server/secrets/
+/server/out/

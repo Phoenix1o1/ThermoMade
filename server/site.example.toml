@@ -1,0 +1,12 @@
+# TermoMade: the one file that describes your VPS. Copy it to site.toml (git-ignored) and fill it in.
+# After any change:  python3 tmctl.py render   and on the VPS   sudo python3 tmctl.py install
+
+# The domain, once you have it (example: "casa.example.org"). Leave empty until then.
+domain = ""
+# Public address of the VPS. Used while there is no domain; both are valid afterwards.
+address = ""
+
+port = 8883                    # the only port open to the internet
+device = "termomade"           # lower case letters, digits, _
+timezone = "Europe/Rome"
+first_days = 60                # a new VPS copies these days first, then the older ones
